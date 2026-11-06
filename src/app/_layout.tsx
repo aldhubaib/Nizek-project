@@ -1,0 +1,44 @@
+import { useState } from "react";
+import { Stack } from "expo-router";
+import { StatusBar } from "expo-status-bar";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { colors } from "@/theme";
+
+export { ErrorBoundary } from "expo-router";
+
+export const unstable_settings = {
+  anchor: "(app)",
+};
+
+/**
+ * Root: one QueryClient for the whole app and a dark-only Stack. Session
+ * gating happens in (app)/_layout.tsx so the sign-in screen stays outside it.
+ */
+export default function RootLayout() {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: { retry: 1, staleTime: 30_000, refetchOnWindowFocus: false },
+        },
+      }),
+  );
+
+  return (
+    <SafeAreaProvider>
+      <QueryClientProvider client={queryClient}>
+        <StatusBar style="light" />
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: colors.screen },
+          }}
+        >
+          <Stack.Screen name="(app)" />
+          <Stack.Screen name="sign-in" options={{ animation: "fade" }} />
+        </Stack>
+      </QueryClientProvider>
+    </SafeAreaProvider>
+  );
+}

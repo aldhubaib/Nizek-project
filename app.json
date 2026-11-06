@@ -1,0 +1,75 @@
+{
+  "expo": {
+    "name": "Nizek",
+    "slug": "nizek-mobile",
+    "version": "0.1.0",
+    "scheme": "nizek",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#000000",
+    "ios": {
+      "bundleIdentifier": "com.nizek.chat",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Nizek needs your photos to send pictures in chats.",
+        "NSCameraUsageDescription": "Nizek uses the camera to take photos to send in chats.",
+        "NSMicrophoneUsageDescription": "Nizek uses the microphone to record voice messages.",
+        "UIViewControllerBasedStatusBarAppearance": false
+      }
+    },
+    "android": {
+      "package": "com.nizek.chat",
+      "adaptiveIcon": {
+        "backgroundColor": "#0B141A",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-web-browser",
+      "expo-image",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 160,
+          "resizeMode": "contain",
+          "backgroundColor": "#0B141A"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Nizek needs your photos to send pictures in chats.",
+          "cameraPermission": "Nizek uses the camera to take photos to send in chats."
+        }
+      ],
+      "expo-document-picker",
+      "expo-font",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Nizek uses the microphone to record voice messages."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#00A884",
+          "defaultChannel": "messages",
+          "enableBackgroundRemoteNotifications": true
+        }
+      ],
+      "expo-asset",
+      "expo-video"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

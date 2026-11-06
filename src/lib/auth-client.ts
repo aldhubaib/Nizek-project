@@ -1,0 +1,78 @@
+import { createAuthClient } from "better-auth/react";
+import { expoClient } from "@better-auth/expo/client";
+import * as SecureStore from "expo-secure-store";
+// The Expo plugin `import()`s the browser only when sign-in is tapped. Pulling
+// it in here keeps it in the startup bundle, so a Metro restart in development
+// can't leave "Continue with Google" unable to fetch it ("unknown module").
+import "expo-web-browser";
+import { API_URL, APP_SCHEME } from "./config";
+
+/**
+ * Same Better Auth server as the web panel (`/api/auth`). The Expo plugin
+ * keeps the session cookie in the device keychain and opens Google in the
+ * system browser sheet, then deep-links back into the app.
+ */
+export const authClient = createAuthClient({
+  baseURL: API_URL,
+  plugins: [
+    expoClient({
+      scheme: APP_SCHEME,
+      storagePrefix: "nizek",
+      storage: SecureStore,
+    }),
+  ],
+});
+
+export type SessionUser = {
+  id: string;
+  name: string;
+  email: string;
+  image?: string | null;
+};
+
+/** The `Cookie` header value for our own API calls (empty when signed out). */
+export async function sessionCookie(): Promise<string> {
+  return (await authClient.getCookie()) ?? "";
+}
+
+/**
+ * Google is the only way in — same as the panel. The server refuses accounts
+ * that were never added to the panel, in which case the browser comes back
+ * without a session and `signInWithGoogle` resolves to `false`.
+ */
+export async function signInWithGoogle(): Promise<{ ok: boolean; error?: string }> {
+  const result = await authClient.signIn.social({
+    provider: "google",
+    callbackURL: "/",
+    errorCallbackURL: "/sign-in",
+  });
+  if (result.error) {
+    return { ok: false, error: result.error.message ?? "Sign-in failed" };
+  }
+  const session = await authClient.getSession();
+  return { ok: Boolean(session.data?.user) };
+}
+
+/**
+ * Runs before the session is dropped so this phone stops receiving the
+ * person's notifications (push token removal needs the cookie to still work).
+ */
+let beforeSignOut: (() => Promise<void>) | null = null;
+export function onBeforeSignOut(fn: (() => Promise<void>) | null): void {
+  beforeSignOut = fn;
+}
+
+export async function signOut(): Promise<void> {
+  if (beforeSignOut) {
+    try {
+      await Promise.race([beforeSignOut(), new Promise((r) => setTimeout(r, 4000))]);
+    } catch {
+      // Best effort; the server also drops the token on its next failed send.
+    }
+  }
+  try {
+    await authClient.signOut();
+  } catch {
+    // The server session may already be gone; local state is cleared either way.
+  }
+}

@@ -1,0 +1,478 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppState } from "react-native";
+import { useQueryClient } from "@tanstack/react-query";
+import { api, ApiError, uploadFile } from "@/lib/api";
+import type {
+  Attachment,
+  AttachmentInput,
+  InboxThread,
+  Message,
+  ReactionSummary,
+  SentMessage,
+  ThreadEvent,
+  ThreadMeta,
+} from "@/lib/types";
+import { applyPeerRead, type PeerReads } from "@/lib/read-receipts";
+import {
+  applyThreadChanges,
+  firstUnreadMessageId,
+  mergeThreadMessages,
+  threadSyncCursor,
+} from "@/lib/thread-sync";
+import { encodeMentions, type Mentionable } from "@/lib/mentions";
+import { useChannel, useRealtime, useTyping } from "@/realtime/centrifugo";
+import { INBOX_QUERY_KEY } from "@/features/inbox/useInbox";
+import { useActiveThreadHeartbeat } from "@/features/push/useActiveThreadHeartbeat";
+
+export type LocalFile = {
+  uri: string;
+  name: string;
+  mimeType: string | null;
+  size: number | null;
+  isImage: boolean;
+  width?: number;
+  height?: number;
+};
+
+/** A message the user sent that the server has not confirmed yet. */
+export type OutboxItem = {
+  localId: string;
+  body: string; // display text (plain "@Name")
+  rawBody: string; // what goes to the server (mention tokens)
+  replyToId: string | null;
+  files: LocalFile[];
+  createdAt: string;
+  status: "sending" | "failed";
+  error?: string;
+};
+
+function fromSent(m: SentMessage & { updatedAt?: string; edited?: boolean }): Message {
+  return {
+    id: m.id,
+    authorId: m.authorId,
+    authorName: m.authorName,
+    authorImageUrl: m.authorImageUrl ?? null,
+    body: m.body,
+    createdAt: m.createdAt,
+    updatedAt: m.updatedAt ?? m.createdAt,
+    edited: m.edited ?? false,
+    replyToId: m.replyToId ?? null,
+    attachments: m.attachments ?? [],
+    reactions: [],
+    kind: m.kind,
+    task: m.task ?? null,
+    mentions: m.mentions ?? [],
+    important: false,
+    ...pickCards(m),
+  };
+}
+
+function pickCards(m: object) {
+  const src = m as Partial<Message>;
+  return {
+    deadlineReminder: src.deadlineReminder ?? null,
+    noteComment: src.noteComment ?? null,
+    taskComment: src.taskComment ?? null,
+    noteActivity: src.noteActivity ?? null,
+    clientIssue: src.clientIssue ?? null,
+    proofBypass: src.proofBypass ?? null,
+  };
+}
+
+let localSeq = 0;
+const newLocalId = () => `local-${Date.now()}-${++localSeq}`;
+
+export function useThread(threadId: string) {
+  const rt = useRealtime();
+  const memberId = rt?.memberId ?? "";
+  const queryClient = useQueryClient();
+
+  const [meta, setMeta] = useState<ThreadMeta | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  // Latest messages for callbacks that must not re-subscribe on every change.
+  const messagesRef = useRef<Message[]>([]);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [peerReads, setPeerReads] = useState<PeerReads>({});
+  const [outbox, setOutbox] = useState<OutboxItem[]>([]);
+  /** Frozen at open so the "N unread messages" chip does not jump around. */
+  const [unreadMarker, setUnreadMarker] = useState<{ firstId: string; count: number } | null>(null);
+  const [newBelow, setNewBelow] = useState(0);
+
+  // ── Initial load ───────────────────────────────────────────────────────────
+  // Only touches state after the network round-trip, so it is safe to kick off
+  // from an effect. A newer load (thread changed) wins over an older one.
+  const loadSeq = useRef(0);
+  const load = useCallback(() => {
+    const seq = ++loadSeq.current;
+    api.thread(threadId).then(
+      (res) => {
+        if (seq !== loadSeq.current) return;
+        setMeta(res.meta);
+        setPeerReads(res.meta.peerReads ?? {});
+        setMessages(res.page.messages);
+        setHasMore(res.page.hasMore);
+        const firstId = firstUnreadMessageId(res.page.messages, memberId, res.page.lastReadAt);
+        setUnreadMarker(firstId && res.page.unreadCount > 0 ? { firstId, count: res.page.unreadCount } : null);
+        setError(null);
+        setLoading(false);
+      },
+      (e: unknown) => {
+        if (seq !== loadSeq.current) return;
+        setError(e instanceof Error ? e.message : "Couldn't open this chat");
+        setLoading(false);
+      },
+    );
+  }, [threadId, memberId]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  /** "Try again" from the error state. */
+  const reload = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    load();
+  }, [load]);
+
+  // Marks this chat as "on screen" locally (inbox unread logic, foreground
+  // banner policy) and on the server (push suppression for this phone).
+  useActiveThreadHeartbeat(threadId);
+
+  // ── Older pages ────────────────────────────────────────────────────────────
+  const loadOlder = useCallback(async () => {
+    if (loadingOlder || !hasMore) return;
+    const oldest = messagesRef.current[0];
+    if (!oldest) return;
+    setLoadingOlder(true);
+    try {
+      const page = await api.olderMessages(threadId, oldest.id);
+      setMessages((prev) => mergeThreadMessages(prev, page.messages));
+      setHasMore(page.hasMore);
+    } catch {
+      // Keep hasMore so a later scroll retries.
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [threadId, hasMore, loadingOlder]);
+
+  // ── Catch-up after a gap ───────────────────────────────────────────────────
+  const refreshingRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
+  const refreshLatest = useCallback(async () => {
+    if (refreshingRef.current) {
+      // Another pass is queued; it runs when the current one finishes.
+      pendingRefreshRef.current = true;
+      return;
+    }
+    refreshingRef.current = true;
+    try {
+      do {
+        pendingRefreshRef.current = false;
+        try {
+          const since = threadSyncCursor(messagesRef.current);
+          let fallback = since === null;
+          if (since !== null) {
+            const changes = await api.threadChanges(threadId, since);
+            setMessages((prev) => applyThreadChanges(prev, changes));
+            fallback = changes.truncated;
+          }
+          if (fallback) {
+            const res = await api.thread(threadId);
+            setMeta(res.meta);
+            setMessages((prev) => mergeThreadMessages(prev, res.page.messages));
+          }
+        } catch {
+          // Best effort — the next event or foreground resumes it.
+        }
+      } while (pendingRefreshRef.current);
+    } finally {
+      refreshingRef.current = false;
+    }
+  }, [threadId]);
+
+  // ── Read state ─────────────────────────────────────────────────────────────
+  const markRead = useCallback(() => {
+    if (AppState.currentState !== "active") return;
+    queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) =>
+      prev ? prev.map((t) => (t.id === threadId && t.unread > 0 ? { ...t, unread: 0 } : t)) : prev,
+    );
+    void api.markRead(threadId).catch(() => {});
+  }, [threadId, queryClient]);
+
+  const markReadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestMarkRead = useCallback(() => {
+    if (markReadTimer.current) return;
+    markReadTimer.current = setTimeout(() => {
+      markReadTimer.current = null;
+      markRead();
+    }, 800);
+  }, [markRead]);
+
+  useEffect(() => {
+    if (!loading && !error) markRead();
+  }, [loading, error, markRead]);
+
+  useEffect(() => {
+    let hiddenAt: number | null = null;
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state !== "active") {
+        hiddenAt = hiddenAt ?? Date.now();
+        return;
+      }
+      markRead();
+      if (hiddenAt && Date.now() - hiddenAt > 10_000) void refreshLatest();
+      hiddenAt = null;
+    });
+    return () => {
+      sub.remove();
+      if (markReadTimer.current) clearTimeout(markReadTimer.current);
+    };
+  }, [markRead, refreshLatest]);
+
+  // ── Live events ────────────────────────────────────────────────────────────
+  useChannel(
+    meta?.channel ?? null,
+    (data) => {
+      const ev = data as ThreadEvent | null;
+      if (!ev || typeof ev !== "object") return;
+      switch (ev.type) {
+        case "message.new": {
+          const m = fromSent(ev.message);
+          if (m.authorId !== memberId) {
+            requestMarkRead();
+            setNewBelow((n) => n + 1);
+          }
+          setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+          break;
+        }
+        case "message.updated":
+          setMessages((prev) =>
+            prev.map((x) =>
+              x.id === ev.messageId ? { ...x, body: ev.body, updatedAt: ev.updatedAt, edited: ev.edited } : x,
+            ),
+          );
+          break;
+        case "message.deleted":
+          setMessages((prev) => prev.filter((x) => x.id !== ev.messageId));
+          break;
+        case "reaction.updated":
+          setMessages((prev) =>
+            prev.map((x) => (x.id === ev.messageId ? { ...x, reactions: ev.reactions ?? [] } : x)),
+          );
+          break;
+        case "thread.read":
+          if (ev.memberId && ev.memberId !== memberId && ev.lastReadAt) {
+            setPeerReads((prev) => applyPeerRead(prev, ev.memberId, ev.lastReadAt));
+          }
+          break;
+        default:
+          break;
+      }
+    },
+    () => void refreshLatest(),
+  );
+
+  const sendTyping = useCallback(() => api.typing(threadId), [threadId]);
+  const { typing, notifyTyping } = useTyping(meta?.channel ?? null, sendTyping);
+
+  // ── Sending ────────────────────────────────────────────────────────────────
+  const bumpInboxPreview = useCallback(
+    (preview: string) => {
+      queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) => {
+        if (!prev) return prev;
+        const now = new Date().toISOString();
+        return prev.map((t) =>
+          t.id === threadId ? { ...t, lastMessage: preview, lastAuthor: "You", lastAt: now } : t,
+        );
+      });
+    },
+    [queryClient, threadId],
+  );
+
+  const deliver = useCallback(
+    async (item: OutboxItem) => {
+      try {
+        const attachments: AttachmentInput[] = [];
+        for (const f of item.files) {
+          const up = await uploadFile({ uri: f.uri, name: f.name, mimeType: f.mimeType });
+          attachments.push({
+            filename: up.filename,
+            url: up.url,
+            fileSize: up.fileSize,
+            mimeType: up.mimeType,
+          });
+        }
+        const res = await api.send(threadId, {
+          body: item.rawBody,
+          replyToId: item.replyToId,
+          attachments,
+        });
+        const m = fromSent(res.message);
+        setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+        setOutbox((prev) => prev.filter((o) => o.localId !== item.localId));
+      } catch (e) {
+        const msg = e instanceof ApiError ? e.message : "Couldn't send";
+        setOutbox((prev) =>
+          prev.map((o) => (o.localId === item.localId ? { ...o, status: "failed", error: msg } : o)),
+        );
+      }
+    },
+    [threadId],
+  );
+
+  const send = useCallback(
+    (input: { text: string; mentions: Mentionable[]; replyToId: string | null; files: LocalFile[] }) => {
+      const text = input.text.trim();
+      if (!text && input.files.length === 0) return;
+      const item: OutboxItem = {
+        localId: newLocalId(),
+        body: text,
+        rawBody: encodeMentions(text, input.mentions),
+        replyToId: input.replyToId,
+        files: input.files,
+        createdAt: new Date().toISOString(),
+        status: "sending",
+      };
+      setOutbox((prev) => [...prev, item]);
+      bumpInboxPreview(text || (input.files[0] ? `📎 ${input.files[0].name}` : ""));
+      void deliver(item);
+    },
+    [deliver, bumpInboxPreview],
+  );
+
+  const retry = useCallback(
+    (localId: string) => {
+      const item = outbox.find((o) => o.localId === localId);
+      if (!item) return;
+      const next = { ...item, status: "sending" as const, error: undefined };
+      setOutbox((prev) => prev.map((o) => (o.localId === localId ? next : o)));
+      void deliver(next);
+    },
+    [outbox, deliver],
+  );
+
+  const discard = useCallback((localId: string) => {
+    setOutbox((prev) => prev.filter((o) => o.localId !== localId));
+  }, []);
+
+  // ── Edits, deletes, reactions, stars (optimistic) ──────────────────────────
+  const edit = useCallback(async (messageId: string, body: string) => {
+    const trimmed = body.trim();
+    if (!trimmed) return;
+    const before = messagesRef.current.find((m) => m.id === messageId);
+    setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, body: trimmed, edited: true } : m)));
+    try {
+      const res = await api.editMessage(messageId, trimmed);
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, body: res.body, updatedAt: res.updatedAt, edited: true } : m)),
+      );
+    } catch (e) {
+      if (before) setMessages((prev) => prev.map((m) => (m.id === messageId ? before : m)));
+      throw e;
+    }
+  }, []);
+
+  const remove = useCallback(async (messageId: string) => {
+    const before = messagesRef.current;
+    setMessages((prev) => prev.filter((m) => m.id !== messageId));
+    try {
+      await api.deleteMessage(messageId);
+    } catch (e) {
+      setMessages(before);
+      throw e;
+    }
+  }, []);
+
+  const react = useCallback(
+    async (messageId: string, emoji: string) => {
+      const toggle = (list: ReactionSummary[]): ReactionSummary[] => {
+        const idx = list.findIndex((r) => r.emoji === emoji);
+        if (idx === -1) return [...list, { emoji, memberIds: [memberId] }];
+        const r = list[idx];
+        const mine = r.memberIds.includes(memberId);
+        const memberIds = mine ? r.memberIds.filter((id) => id !== memberId) : [...r.memberIds, memberId];
+        const next = [...list];
+        if (memberIds.length === 0) next.splice(idx, 1);
+        else next[idx] = { ...r, memberIds };
+        return next;
+      };
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions: toggle(m.reactions) } : m)));
+      try {
+        const res = await api.react(messageId, emoji);
+        setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions: res.reactions } : m)));
+      } catch {
+        setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions: toggle(m.reactions) } : m)));
+      }
+    },
+    [memberId],
+  );
+
+  const toggleImportant = useCallback(
+    async (messageId: string) => {
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, important: !m.important } : m)));
+      try {
+        const res = await api.toggleImportant(messageId);
+        setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, important: res.important } : m)));
+        void queryClient.invalidateQueries({ queryKey: ["important"] });
+      } catch {
+        setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, important: !m.important } : m)));
+      }
+    },
+    [queryClient],
+  );
+
+  const byId = useMemo(() => {
+    const map = new Map<string, Message>();
+    for (const m of messages) map.set(m.id, m);
+    return map;
+  }, [messages]);
+
+  return {
+    meta,
+    messages,
+    byId,
+    outbox,
+    hasMore,
+    loading,
+    loadingOlder,
+    error,
+    peerReads,
+    unreadMarker,
+    newBelow,
+    clearNewBelow: () => setNewBelow(0),
+    typing,
+    notifyTyping,
+    memberId,
+    reload,
+    loadOlder,
+    send,
+    retry,
+    discard,
+    edit,
+    remove,
+    react,
+    toggleImportant,
+    markRead,
+  };
+}
+
+export type ThreadState = ReturnType<typeof useThread>;
+
+/** Local preview of a file in a pending bubble, shaped like a server attachment. */
+export function localAttachment(f: LocalFile, i: number): Attachment {
+  return {
+    id: `local-${i}-${f.uri}`,
+    name: f.name,
+    url: f.uri,
+    contentType: f.mimeType,
+    sizeBytes: f.size,
+    isImage: f.isImage,
+  };
+}
