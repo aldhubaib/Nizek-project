@@ -63,6 +63,7 @@ export default function AppLayout() {
             >
               <Stack.Screen name="(tabs)" />
               <Stack.Screen name="chat/[threadId]" options={{ animation: "slide_from_right" }} />
+              <Stack.Screen name="search" options={{ animation: "slide_from_right" }} />
             </Stack>
           </VoicePlaybackProvider>
         </PushProvider>

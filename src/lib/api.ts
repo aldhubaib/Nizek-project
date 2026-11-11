@@ -6,7 +6,9 @@ import type {
   InboxResponse,
   LinkPreview,
   Me,
+  MessageSearchHit,
   MessagesPage,
+  Person,
   ReactionSummary,
   SentMessage,
   ThreadChanges,
@@ -44,7 +46,8 @@ async function request<T>(
       credentials: "omit",
       signal: init.signal,
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") throw err;
     throw new ApiError(0, "Can't reach the server. Check your connection.");
   }
 
@@ -71,7 +74,10 @@ export const api = {
   inboxChanges: (since: string) =>
     request<InboxResponse>(`/api/mobile/inbox?since=${enc(since)}`),
 
-  thread: (threadId: string) => request<ThreadResponse>(`/api/mobile/threads/${enc(threadId)}`),
+  thread: (threadId: string, around?: string) =>
+    request<ThreadResponse>(
+      `/api/mobile/threads/${enc(threadId)}${around ? `?around=${enc(around)}` : ""}`,
+    ),
   olderMessages: (threadId: string, cursor: string) =>
     request<MessagesPage>(`/api/mobile/threads/${enc(threadId)}/messages?cursor=${enc(cursor)}`),
   threadChanges: (threadId: string, since: string) =>
@@ -110,7 +116,24 @@ export const api = {
     }),
   important: () => request<{ messages: ImportantMessage[] }>("/api/mobile/important"),
 
-  // Chats are created on the panel only; the app has no "new chat" calls.
+  people: () => request<{ people: Person[] }>("/api/mobile/people"),
+  openDm: (memberId: string) =>
+    request<{ threadId: string }>("/api/mobile/dm", { method: "POST", body: { memberId } }),
+  searchMessages: (
+    q: string,
+    cursor: { before: string; beforeId: string } | null,
+    signal?: AbortSignal,
+  ) => {
+    const params = new URLSearchParams({ q });
+    if (cursor) {
+      params.set("before", cursor.before);
+      params.set("beforeId", cursor.beforeId);
+    }
+    return request<{ messages: MessageSearchHit[]; hasMore: boolean }>(
+      `/api/mobile/search?${params.toString()}`,
+      { signal },
+    );
+  },
 
   /** Open Graph summary for the first link in a message (panel route, cached there). */
   linkPreview: (url: string, signal?: AbortSignal) =>

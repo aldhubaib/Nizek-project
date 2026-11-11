@@ -10,11 +10,14 @@ export function SearchField({
   onChangeText,
   placeholder = "Search",
   autoFocus,
+  bare,
 }: {
   value: string;
   onChangeText: (v: string) => void;
   placeholder?: string;
   autoFocus?: boolean;
+  /** Drops the list margins so the field can sit in a navigation row. */
+  bare?: boolean;
 }) {
   const glass = liquidGlass();
   const field = (
@@ -45,13 +48,18 @@ export function SearchField({
 
   if (glass) {
     return (
-      <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive style={styles.wrap}>
+        <GlassView
+          glassEffectStyle="regular"
+          colorScheme="dark"
+          isInteractive
+          style={[styles.wrap, bare && styles.bare]}
+        >
         {field}
       </GlassView>
     );
   }
 
-  return <View style={[styles.wrap, styles.solid]}>{field}</View>;
+  return <View style={[styles.wrap, styles.solid, bare && styles.bare]}>{field}</View>;
 }
 
 const styles = StyleSheet.create({
@@ -66,5 +74,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
   },
   solid: { backgroundColor: colors.surface },
+  bare: { marginHorizontal: 0, marginBottom: 0, flex: 1 },
   input: { flex: 1, color: colors.textPrimary, fontSize: 17, paddingVertical: 0 },
 });

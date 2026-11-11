@@ -35,6 +35,28 @@ export type InboxThread = {
   initials: string;
   inactive: boolean;
   readOnly?: boolean;
+  /** A 1:1 direct message. Search lists the person, not this row, under People. */
+  oneToOne?: boolean;
+};
+
+export type Person = {
+  id: string;
+  name: string;
+  email: string;
+  imageUrl: string | null;
+};
+
+export type MessageSearchHit = {
+  id: string;
+  threadId: string;
+  threadName: string;
+  authorName: string;
+  createdAt: string;
+  snippet: string;
+  matchStart: number;
+  matchEnd: number;
+  starred: boolean;
+  oneToOne: boolean;
 };
 
 export type InboxResponse = { threads: InboxThread[] | null; serverTime: string };
@@ -195,6 +217,8 @@ export type Message = CardPayloads & {
 export type MessagesPage = {
   messages: Message[]; // oldest → newest
   hasMore: boolean;
+  /** Set when the page is a window around an older message and newer ones remain. */
+  hasMoreNewer?: boolean;
   lastReadAt: string | null;
   unreadCount: number;
 };

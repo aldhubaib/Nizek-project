@@ -82,7 +82,7 @@ function pickCards(m: object) {
 let localSeq = 0;
 const newLocalId = () => `local-${Date.now()}-${++localSeq}`;
 
-export function useThread(threadId: string) {
+export function useThread(threadId: string, focusMessageId?: string) {
   const rt = useRealtime();
   const memberId = rt?.memberId ?? "";
   const queryClient = useQueryClient();
@@ -95,6 +95,8 @@ export function useThread(threadId: string) {
     messagesRef.current = messages;
   }, [messages]);
   const [hasMore, setHasMore] = useState(false);
+  const anchoredRef = useRef(false);
+  const [anchored, setAnchored] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -108,15 +110,18 @@ export function useThread(threadId: string) {
   // Only touches state after the network round-trip, so it is safe to kick off
   // from an effect. A newer load (thread changed) wins over an older one.
   const loadSeq = useRef(0);
-  const load = useCallback(() => {
+  const load = useCallback((around?: string) => {
     const seq = ++loadSeq.current;
-    api.thread(threadId).then(
+    api.thread(threadId, around).then(
       (res) => {
         if (seq !== loadSeq.current) return;
         setMeta(res.meta);
         setPeerReads(res.meta.peerReads ?? {});
         setMessages(res.page.messages);
         setHasMore(res.page.hasMore);
+        const stay = Boolean(around && res.page.hasMoreNewer);
+        anchoredRef.current = stay;
+        setAnchored(stay);
         const firstId = firstUnreadMessageId(res.page.messages, memberId, res.page.lastReadAt);
         setUnreadMarker(firstId && res.page.unreadCount > 0 ? { firstId, count: res.page.unreadCount } : null);
         setError(null);
@@ -131,11 +136,20 @@ export function useThread(threadId: string) {
   }, [threadId, memberId]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    load(focusMessageId);
+  }, [load, focusMessageId]);
 
   /** "Try again" from the error state. */
   const reload = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    load(focusMessageId);
+  }, [load, focusMessageId]);
+
+  /** Leave a search result and open the newest page of this chat. */
+  const jumpToLatest = useCallback(() => {
+    anchoredRef.current = false;
+    setAnchored(false);
     setLoading(true);
     setError(null);
     load();
@@ -245,6 +259,10 @@ export function useThread(threadId: string) {
       switch (ev.type) {
         case "message.new": {
           const m = fromSent(ev.message);
+          if (anchoredRef.current) {
+            if (m.authorId !== memberId) setNewBelow((n) => n + 1);
+            break;
+          }
           if (m.authorId !== memberId) {
             requestMarkRead();
             setNewBelow((n) => n + 1);
@@ -317,6 +335,11 @@ export function useThread(threadId: string) {
         const m = fromSent(res.message);
         setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
         setOutbox((prev) => prev.filter((o) => o.localId !== item.localId));
+        if (anchoredRef.current) {
+          anchoredRef.current = false;
+          setAnchored(false);
+          load();
+        }
       } catch (e) {
         const msg = e instanceof ApiError ? e.message : "Couldn't send";
         setOutbox((prev) =>
@@ -324,7 +347,7 @@ export function useThread(threadId: string) {
         );
       }
     },
-    [threadId],
+    [threadId, load],
   );
 
   const send = useCallback(
@@ -440,6 +463,7 @@ export function useThread(threadId: string) {
     byId,
     outbox,
     hasMore,
+    anchored,
     loading,
     loadingOlder,
     error,
@@ -451,6 +475,7 @@ export function useThread(threadId: string) {
     notifyTyping,
     memberId,
     reload,
+    jumpToLatest,
     loadOlder,
     send,
     retry,

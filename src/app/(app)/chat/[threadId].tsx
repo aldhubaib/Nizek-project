@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -33,14 +33,19 @@ import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { useIsClient } from "@/features/session/me";
 
 export default function ChatScreen() {
-  const { threadId } = useLocalSearchParams<{ threadId: string }>();
+  const { threadId, messageId: messageParam } = useLocalSearchParams<{
+    threadId: string;
+    messageId?: string;
+  }>();
+  const messageId = Array.isArray(messageParam) ? messageParam[0] : messageParam;
   const router = useRouter();
   const queryClient = useQueryClient();
   const inboxUnread = useInboxUnreadTotal();
   const isClient = useIsClient();
-  const t = useThread(threadId);
+  const t = useThread(threadId, messageId);
 
   const listRef = useRef<FlatList<ListItem>>(null);
+  const scrolledTo = useRef<string | null>(null);
   // Composer context (reply / edit) is per thread; a different thread starts clean.
   const [modeState, setModeState] = useState<{ threadId: string; mode: ComposerMode }>({
     threadId,
@@ -99,6 +104,22 @@ export default function ChatScreen() {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
     t.clearNewBelow();
   }, [t]);
+
+  useEffect(() => {
+    if (!messageId || t.loading || scrolledTo.current === messageId) return;
+    const index = items.findIndex((it) => it.key === messageId);
+    if (index < 0) return;
+    scrolledTo.current = messageId;
+    const timer = setTimeout(() => {
+      listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
+      setHighlightId(messageId);
+    }, 60);
+    const clear = setTimeout(() => setHighlightId((cur) => (cur === messageId ? null : cur)), 1700);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(clear);
+    };
+  }, [messageId, t.loading, items]);
 
   const jumpToMessage = useCallback(
     (id: string) => {
@@ -389,8 +410,13 @@ export default function ChatScreen() {
               windowSize={9}
             />
 
-            {awayFromBottom || t.newBelow > 0 ? (
-              <Pressable onPress={scrollToBottom} style={styles.fab} accessibilityRole="button" accessibilityLabel="Scroll to latest">
+            {awayFromBottom || t.newBelow > 0 || t.anchored ? (
+              <Pressable
+                onPress={t.anchored ? t.jumpToLatest : scrollToBottom}
+                style={styles.fab}
+                accessibilityRole="button"
+                accessibilityLabel="Scroll to latest"
+              >
                 <Ionicons name="chevron-down" size={22} color={colors.textPrimary} />
                 {t.newBelow > 0 ? (
                   <View style={styles.fabBadge}>

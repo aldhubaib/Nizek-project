@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { FlatList, RefreshControl, StyleSheet, Text, View } from "react-native";
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, space, type } from "@/theme";
@@ -18,7 +18,6 @@ export default function ChatsScreen() {
   const isClient = useIsClient();
   const { threads, isLoading, isRefreshing, error, refetch, clearUnread } = useInbox();
   const typing = useInboxTyping();
-  const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<InboxFilter>("all");
 
   const chips = useMemo<ChipDef[]>(() => {
@@ -36,20 +35,14 @@ export default function ChatsScreen() {
   }, [threads, isClient]);
 
   const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
     return threads.filter((t) => {
       if (filter === "unread" && t.unread <= 0) return false;
       if (filter === "projects" && t.kind !== "project") return false;
       if (filter === "direct" && t.kind !== "direct") return false;
       if (filter === "clients" && t.kind !== "client") return false;
-      if (!q) return true;
-      return (
-        t.name.toLowerCase().includes(q) ||
-        t.lastMessage.toLowerCase().includes(q) ||
-        t.subtitle.toLowerCase().includes(q)
-      );
+      return true;
     });
-  }, [threads, filter, query]);
+  }, [threads, filter]);
 
   const open = useCallback(
     (thread: InboxThread) => {
@@ -64,7 +57,11 @@ export default function ChatsScreen() {
       <View style={styles.titleBlock}>
         <Text style={styles.largeTitle}>Chats</Text>
       </View>
-      <SearchField value={query} onChangeText={setQuery} />
+      <Pressable onPress={() => router.push("/search")} accessibilityRole="button" accessibilityLabel="Search">
+        <View pointerEvents="none">
+          <SearchField value="" onChangeText={() => {}} placeholder="Search" />
+        </View>
+      </Pressable>
       <FilterChips chips={chips} value={filter} onChange={setFilter} />
     </View>
   );
@@ -93,16 +90,14 @@ export default function ChatsScreen() {
             />
           ) : (
             <EmptyState
-              icon={query ? "search-outline" : "chatbubbles-outline"}
-              title={query ? "No results" : filter === "unread" ? "You're all caught up" : "No chats yet"}
+              icon="chatbubbles-outline"
+              title={filter === "unread" ? "You're all caught up" : "No chats yet"}
               body={
-                query
-                  ? `Nothing matches “${query}”.`
-                  : filter === "unread"
-                    ? "New messages will show up here."
-                    : isClient
-                      ? "Your project chat will appear here once it is enabled."
-                      : "Chats you are part of on the Nizek panel will appear here."
+                filter === "unread"
+                  ? "New messages will show up here."
+                  : isClient
+                    ? "Your project chat will appear here once it is enabled."
+                    : "Chats you are part of on the Nizek panel will appear here."
               }
             />
           )
