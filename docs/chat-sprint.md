@@ -1,0 +1,34 @@
+# Chat sprint
+
+Bring the installed **Nizek Staging** app from its current chat to the feel of WhatsApp and Telegram: speed, clarity, polish, and behavior that does not break. The work arrives as outcomes. Each outcome is one slice.
+
+This is the staging app (`com.nizek.chat.staging`) talking to `https://nizek-staging.up.railway.app`. The same `src/` is the iOS app and the Android app. It is not a new app and not the production bundle.
+
+iOS is what we run today: Nizek Staging on Aziz’s iPhone. Android is the same screens. This Mac has `adb` and Java 21, and does not have Android Studio, an SDK, or an `android/` project. The first Android install is `npm run android:staging` after Studio and a device exist. That command generates `android/` only.
+
+## What already exists
+
+| Area | Code |
+|---|---|
+| Inbox (search, filters, rows) | `src/features/inbox/`, `src/app/(app)/(tabs)/index.tsx` |
+| Thread, bubbles, reply, actions | `src/features/thread/`, `src/app/(app)/chat/[threadId].tsx` |
+| Composer | `src/features/thread/Composer.tsx` |
+| Voice | `src/features/voice/` |
+| Push | `src/features/push/` |
+| Live updates | `src/realtime/centrifugo.tsx` |
+| API and types | `src/lib/api.ts`, `src/lib/types.ts` |
+| Visual tokens | `src/theme/` |
+
+Server routes, auth, and the database live in `Nizek-project`. Feature branches and pull requests target `staging`. Production is a later `staging` → `main` pull request.
+
+## How a slice runs
+
+1. The outcome is the scope. Name the screen and the current behavior before changing it.
+2. Prefer the files above. Screens in `src/app/` stay thin.
+3. A behavior the API does not support gets a small panel change, then the app. Do not invent a client-only version of server state.
+4. Performance is part of the slice: virtualized lists, no full-list re-render for one message, optimistic send with a visible failure.
+5. Check it on the phone with Metro (`npm run start:staging`). Rebuild with `APP_VARIANT=staging npx expo run:ios --port 8082 --device 00008110-00126C812188401E` only when native code changes. Never `npm run ios:staging`.
+
+## Out of this sprint until asked
+
+EAS/TestFlight, local Google OAuth, and push-credential setup. They do not block chat slices on the iPhone that is already installed. Android verification starts when the SDK and a device are here. Slices are still written for both platforms.

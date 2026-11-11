@@ -1,0 +1,37 @@
+---
+description: Sprint to bring the Nizek mobile chat app up to WhatsApp and Telegram quality. Read this before any chat UI, UX, performance, or robustness work.
+alwaysApply: true
+---
+
+# Chat sprint
+
+The product goal is the installed staging app feeling as fast, clear, and reliable as WhatsApp or Telegram. Work arrives as an outcome from Abdulaziz. Turn that outcome into one slice. Do not widen it into a rewrite.
+
+## Where work goes
+
+- App: this repo, `src/features/` (inbox, thread, voice, push), `src/components/`, `src/theme/`, `src/lib/`. Screens stay thin in `src/app/`.
+- Server behavior (messages, inbox, realtime): `Nizek-project`, branch off `staging`, PR into `staging`. Do not PR feature work into `main`.
+- Do not hand-edit `ios/` or `android/`. Native config goes through `app.json` / `app.config.ts`.
+
+## Device loop
+
+Staging variant only. Metro: `npm run start:staging` (port 8082). Phone and Mac on the same Wi-Fi.
+
+Rebuild only for a native change:
+
+```bash
+APP_VARIANT=staging npx expo run:ios --port 8082 --device 00008110-00126C812188401E
+```
+
+Never `npm run ios:staging`. That `--clean` prebuild deletes the Pxlmind signing setup.
+
+A slice that changes what the user sees is not done until it has been exercised on Aziz’s iPhone (the installed Nizek Staging app), not only described.
+
+Android is the same `src/` and the same staging package, `com.nizek.chat.staging`. Write slices so both platforms can run them. Do not verify on Android until Android Studio, the SDK, and an emulator or phone exist. `npm run android:staging` generates `android/` only. It does not replace the iOS project.
+
+## Bar for every slice
+
+- Lists stay virtualized. One new message must not re-render the whole thread or inbox.
+- Touches answer immediately (optimistic send, local echo). Failures show up on the row, not as a silent drop.
+- Match existing tokens in `src/theme/`. Do not invent a second visual language.
+- No new dependency unless Expo does not already cover it. Add native modules with `npx expo install`.
