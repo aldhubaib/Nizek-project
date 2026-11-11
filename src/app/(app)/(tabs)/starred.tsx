@@ -52,6 +52,7 @@ export default function StarredScreen() {
             />
           }
           contentContainerStyle={q.data.length === 0 ? styles.emptyList : undefined}
+          contentInsetAdjustmentBehavior="automatic"
           refreshControl={
             <RefreshControl
               refreshing={q.isFetching && !q.isPending}

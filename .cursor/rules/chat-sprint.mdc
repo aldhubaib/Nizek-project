@@ -33,5 +33,6 @@ Android is the same `src/` and the same staging package, `com.nizek.chat.staging
 
 - Lists stay virtualized. One new message must not re-render the whole thread or inbox.
 - Touches answer immediately (optimistic send, local echo). Failures show up on the row, not as a silent drop.
-- Match existing tokens in `src/theme/`. Do not invent a second visual language.
+- Match existing tokens in `src/theme/`. Do not invent a second visual language. The brand is blue (`primary`, `primaryStrong`, outgoing bubbles). Do not introduce green.
+- On iOS, use system Liquid Glass where that control already is glass (tab bar, bars, sheets). Do not paint a solid bar or a fake blur over it. Android keeps the platform control. The app is dark-only, so the content behind the glass stays black.
 - No new dependency unless Expo does not already cover it. Add native modules with `npx expo install`.

@@ -60,7 +60,7 @@
         "expo-notifications",
         {
           "icon": "./assets/notification-icon.png",
-          "color": "#00A884",
+          "color": "#0A84FF",
           "defaultChannel": "messages",
           "enableBackgroundRemoteNotifications": true
         }

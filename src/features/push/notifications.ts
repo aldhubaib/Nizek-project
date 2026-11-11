@@ -10,6 +10,7 @@ import { IosAuthorizationStatus } from "expo-notifications/build/NotificationPer
 import * as Device from "expo-device";
 import Constants from "expo-constants";
 import { getActiveThread } from "@/features/thread/active-thread";
+import { colors } from "@/theme";
 
 /** Must match the server (`MOBILE_PUSH_CHANNEL_ID`) and app.json `defaultChannel`. */
 export const CHANNEL_ID = "messages";
@@ -93,7 +94,7 @@ export async function ensureAndroidChannel(): Promise<void> {
     description: "New chat messages and mentions",
     importance: AndroidImportance.MAX,
     vibrationPattern: [0, 250, 250, 250],
-    lightColor: "#00A884",
+    lightColor: colors.primary,
     lockscreenVisibility: AndroidNotificationVisibility.PRIVATE,
     sound: "default",
     enableVibrate: true,

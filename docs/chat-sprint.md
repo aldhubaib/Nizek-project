@@ -28,6 +28,8 @@ Server routes, auth, and the database live in `Nizek-project`. Feature branches 
 3. A behavior the API does not support gets a small panel change, then the app. Do not invent a client-only version of server state.
 4. Performance is part of the slice: virtualized lists, no full-list re-render for one message, optimistic send with a visible failure.
 5. Check it on the phone with Metro (`npm run start:staging`). Rebuild with `APP_VARIANT=staging npx expo run:ios --port 8082 --device 00008110-00126C812188401E` only when native code changes. Never `npm run ios:staging`.
+6. On iOS, use system Liquid Glass where that control already is glass. Do not paint a solid bar or a fake blur over it. Android keeps the platform control. Content behind the glass stays black.
+7. The brand is blue. Actions, badges, outgoing bubbles, and positive states come from `src/theme/colors.ts`. Do not introduce green.
 
 ## Out of this sprint until asked
 

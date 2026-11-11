@@ -1,54 +1,39 @@
-import { Tabs } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
+import { NativeTabs } from "expo-router/native-tabs";
 import { colors } from "@/theme";
 import { useInboxUnreadTotal } from "@/features/inbox/useInbox";
 
-/** Bottom tabs, WhatsApp style: only the ones our chat system has. */
+/**
+ * System tab bar. On iOS 26 this is Liquid Glass: a floating capsule the
+ * system draws, with the selected tab in a pill. Android gets the Material
+ * bar from the same component. Do not paint a background over it.
+ */
 export default function TabsLayout() {
   const unread = useInboxUnreadTotal();
+  const badge = unread > 0 ? (unread > 99 ? "99+" : String(unread)) : undefined;
+
   return (
-    <Tabs
-      screenOptions={{
-        headerShown: false,
-        tabBarActiveTintColor: colors.primary,
-        tabBarInactiveTintColor: colors.textSecondary,
-        tabBarStyle: {
-          backgroundColor: colors.tabBarBg,
-          borderTopColor: colors.separator,
-        },
-        tabBarLabelStyle: { fontSize: 10, fontWeight: "500" },
-        sceneStyle: { backgroundColor: colors.screen },
-      }}
+    <NativeTabs
+      tintColor={colors.primary}
+      badgeBackgroundColor={colors.primary}
+      minimizeBehavior="onScrollDown"
+      sidebarAdaptable={false}
     >
-      <Tabs.Screen
-        name="index"
-        options={{
-          title: "Chats",
-          tabBarBadge: unread > 0 ? (unread > 99 ? "99+" : unread) : undefined,
-          tabBarBadgeStyle: { backgroundColor: colors.primary, color: colors.primaryText, fontSize: 11 },
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "chatbubbles" : "chatbubbles-outline"} size={26} color={String(color)} />
-          ),
-        }}
-      />
-      <Tabs.Screen
-        name="starred"
-        options={{
-          title: "Starred",
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "star" : "star-outline"} size={25} color={String(color)} />
-          ),
-        }}
-      />
-      <Tabs.Screen
-        name="settings"
-        options={{
-          title: "Settings",
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "settings" : "settings-outline"} size={25} color={String(color)} />
-          ),
-        }}
-      />
-    </Tabs>
+      <NativeTabs.Trigger name="index">
+        <NativeTabs.Trigger.Label>Chats</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          sf={{ default: "bubble.left.and.bubble.right", selected: "bubble.left.and.bubble.right.fill" }}
+          md="chat"
+        />
+        {badge ? <NativeTabs.Trigger.Badge>{badge}</NativeTabs.Trigger.Badge> : null}
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="starred">
+        <NativeTabs.Trigger.Label>Starred</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf={{ default: "star", selected: "star.fill" }} md="star" />
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="settings">
+        <NativeTabs.Trigger.Label>Settings</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf={{ default: "gearshape", selected: "gearshape.fill" }} md="settings" />
+      </NativeTabs.Trigger>
+    </NativeTabs>
   );
 }

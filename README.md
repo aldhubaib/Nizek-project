@@ -9,10 +9,10 @@ Built with Expo (React Native) and Expo Router. It talks to the same server as t
 - **Sign in with Google only.** The account must already exist in the Nizek panel. Anyone else
   is refused by the server with a clear message.
 - **Chats tab** – every project, direct, client and announcements chat, newest first, with the
-  last message, time, green unread badge, "typing…" and live updates. Search, filter chips
+  last message, time, blue unread badge, "typing…" and live updates. Search, filter chips
   (All / Unread / Projects / Direct / Clients), pull to refresh. Chats are created on the
   panel only; the app has no "new chat" button or API.
-- **Chat screen** – WhatsApp-style bubbles (green for you), day chips, "N unread messages"
+- **Chat screen** – WhatsApp-style bubbles (blue for you), day chips, "N unread messages"
   marker, sender names and colours in group rooms, reply quotes (tap to jump), reactions
   (👍 ❤️ 😂 🎉 ✅ 👀), ticks (sent / seen by some / seen by all), "Seen by…" in groups,
   photos and files (gallery, camera, documents), @mentions with suggestions, edit (own

@@ -458,7 +458,7 @@ const styles = StyleSheet.create({
   },
   unreadText: { ...type.footnote, color: colors.textSecondary },
   olderSpinner: { paddingVertical: space.md },
-  highlight: { backgroundColor: "rgba(0, 168, 132, 0.14)" },
+  highlight: { backgroundColor: "rgba(10, 132, 255, 0.14)" },
   failedText: { ...type.caption, color: colors.danger, alignSelf: "flex-end", marginRight: space.md, marginBottom: 4 },
   fab: {
     position: "absolute",

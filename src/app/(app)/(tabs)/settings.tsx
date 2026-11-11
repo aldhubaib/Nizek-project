@@ -48,7 +48,8 @@ export default function SettingsScreen() {
   return (
     <ScrollView
       style={styles.screen}
-      contentContainerStyle={{ paddingTop: insets.top, paddingBottom: insets.bottom + space.xxl }}
+      contentInsetAdjustmentBehavior="automatic"
+      contentContainerStyle={{ paddingTop: insets.top, paddingBottom: space.xxl }}
     >
       <View style={styles.navBar}>
         <Text style={styles.largeTitle}>Settings</Text>

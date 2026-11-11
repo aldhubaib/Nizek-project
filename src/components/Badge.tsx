@@ -2,7 +2,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { colors } from "@/theme";
 import { formatUnreadBadge } from "@/lib/format";
 
-/** The green unread pill from WhatsApp's chat list. */
+/** The unread pill on a chat row. */
 export function UnreadBadge({ count, muted = false }: { count: number; muted?: boolean }) {
   if (count <= 0) return null;
   return (

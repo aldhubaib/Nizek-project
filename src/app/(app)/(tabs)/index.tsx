@@ -61,36 +61,37 @@ export default function ChatsScreen() {
 
   const header = (
     <View>
+      <View style={styles.titleBlock}>
+        <Text style={styles.largeTitle}>Chats</Text>
+      </View>
       <SearchField value={query} onChangeText={setQuery} />
       <FilterChips chips={chips} value={filter} onChange={setFilter} />
     </View>
   );
 
+  const blocked = isLoading || (error != null && threads.length === 0);
+
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       {/* Chats are created on the Nizek panel; the app only shows them. */}
-      <View style={styles.navBar}>
-        <Text style={styles.largeTitle}>Chats</Text>
-      </View>
-
-      {isLoading ? (
-        <LoadingState />
-      ) : error && threads.length === 0 ? (
-        <EmptyState
-          icon="cloud-offline-outline"
-          title="Couldn't load chats"
-          body={error instanceof Error ? error.message : undefined}
-          actionLabel="Try again"
-          onAction={() => void refetch()}
-        />
-      ) : (
-        <FlatList
-          data={visible}
-          keyExtractor={(t) => t.id}
-          renderItem={({ item }) => <ChatRow thread={item} typing={typing.has(item.id)} onPress={open} />}
-          ListHeaderComponent={header}
-          ItemSeparatorComponent={Separator}
-          ListEmptyComponent={
+      <FlatList
+        data={blocked ? [] : visible}
+        keyExtractor={(t) => t.id}
+        renderItem={({ item }) => <ChatRow thread={item} typing={typing.has(item.id)} onPress={open} />}
+        ListHeaderComponent={header}
+        ItemSeparatorComponent={Separator}
+        ListEmptyComponent={
+          isLoading ? (
+            <LoadingState />
+          ) : error && threads.length === 0 ? (
+            <EmptyState
+              icon="cloud-offline-outline"
+              title="Couldn't load chats"
+              body={error instanceof Error ? error.message : undefined}
+              actionLabel="Try again"
+              onAction={() => void refetch()}
+            />
+          ) : (
             <EmptyState
               icon={query ? "search-outline" : "chatbubbles-outline"}
               title={query ? "No results" : filter === "unread" ? "You're all caught up" : "No chats yet"}
@@ -104,16 +105,17 @@ export default function ChatsScreen() {
                       : "Chats you are part of on the Nizek panel will appear here."
               }
             />
-          }
-          contentContainerStyle={visible.length === 0 ? styles.emptyList : undefined}
-          refreshControl={
-            <RefreshControl refreshing={isRefreshing} onRefresh={() => void refetch()} tintColor={colors.textSecondary} />
-          }
-          keyboardDismissMode="on-drag"
-          keyboardShouldPersistTaps="handled"
-          initialNumToRender={14}
-        />
-      )}
+          )
+        }
+        contentContainerStyle={blocked || visible.length === 0 ? styles.emptyList : undefined}
+        contentInsetAdjustmentBehavior="automatic"
+        refreshControl={
+          <RefreshControl refreshing={isRefreshing} onRefresh={() => void refetch()} tintColor={colors.textSecondary} />
+        }
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
+        initialNumToRender={14}
+      />
     </View>
   );
 }
@@ -124,13 +126,10 @@ function Separator() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.screen },
-  navBar: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    justifyContent: "space-between",
+  titleBlock: {
     paddingHorizontal: space.lg,
     paddingTop: space.sm,
-    paddingBottom: space.sm,
+    paddingBottom: space.md,
   },
   largeTitle: { ...type.largeTitle, color: colors.textPrimary },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.separator, marginLeft: 80 },
