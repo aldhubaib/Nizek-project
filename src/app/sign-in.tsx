@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { Redirect, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -16,13 +16,47 @@ export default function SignInScreen() {
   const params = useLocalSearchParams<{ error?: string }>();
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [localAccount, setLocalAccount] = useState<{ email: string; name: string | null } | null>(null);
   // Set once the user acts; until then an OAuth error deep link (?error=…) shows.
   const [dismissedParamError, setDismissedParamError] = useState(false);
 
   const paramError = params.error && !dismissedParamError ? friendlyError(String(params.error)) : null;
   const error = localError ?? paramError;
 
+  useEffect(() => {
+    if (!__DEV__) return;
+    let cancelled = false;
+    authClient
+      .$fetch<{ email?: string; name?: string | null }>("/dev-sign-in")
+      .then((result) => {
+        if (cancelled || result.error || !result.data?.email) return;
+        setLocalAccount({ email: result.data.email, name: result.data.name ?? null });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   if (!isPending && session?.user) return <Redirect href="/" />;
+
+  const onLocal = async () => {
+    setLocalError(null);
+    setDismissedParamError(true);
+    setBusy(true);
+    try {
+      const result = await authClient.$fetch("/dev-sign-in", { method: "POST", body: {} });
+      if (result.error) {
+        setLocalError(result.error.message ?? "Local sign-in failed");
+        return;
+      }
+      await authClient.getSession();
+    } catch (e) {
+      setLocalError(e instanceof Error ? e.message : "Local sign-in failed");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const onGoogle = async () => {
     setLocalError(null);
@@ -73,6 +107,18 @@ export default function SignInScreen() {
           )}
         </Pressable>
 
+        {localAccount ? (
+          <Pressable
+            onPress={onLocal}
+            disabled={busy || isPending}
+            accessibilityRole="button"
+            accessibilityLabel={`Continue as ${localAccount.name ?? localAccount.email}`}
+            style={({ pressed }) => [styles.local, (pressed || busy) && styles.googlePressed]}
+          >
+            <Text style={styles.localText}>Continue as {localAccount.name ?? localAccount.email}</Text>
+          </Pressable>
+        ) : null}
+
         <Text style={styles.hint}>Only accounts added in the Nizek panel can sign in.</Text>
         {__DEV__ ? <Text style={styles.server}>Server: {API_URL}</Text> : null}
       </View>
@@ -114,6 +160,14 @@ const styles = StyleSheet.create({
   },
   googlePressed: { opacity: 0.8 },
   googleText: { ...type.button, color: colors.primaryText },
+  local: {
+    alignItems: "center",
+    justifyContent: "center",
+    height: 52,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surfaceElevated,
+  },
+  localText: { ...type.button, color: colors.textPrimary },
   hint: { ...type.footnote, color: colors.textSecondary, textAlign: "center" },
   server: { ...type.caption, color: colors.textTertiary, textAlign: "center" },
   errorBox: {

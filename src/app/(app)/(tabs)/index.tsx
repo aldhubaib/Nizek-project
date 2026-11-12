@@ -21,24 +21,25 @@ export default function ChatsScreen() {
   const [filter, setFilter] = useState<InboxFilter>("all");
 
   const chips = useMemo<ChipDef[]>(() => {
-    const unread = threads.filter((t) => t.unread > 0).length;
-    const list: ChipDef[] = [
-      { id: "all", label: "All" },
-      { id: "unread", label: "Unread", count: unread },
-    ];
+    const list: ChipDef[] = [{ id: "all", label: "All" }];
     if (!isClient) {
-      if (threads.some((t) => t.kind === "project")) list.push({ id: "projects", label: "Projects" });
-      if (threads.some((t) => t.kind === "direct")) list.push({ id: "direct", label: "Direct" });
-      if (threads.some((t) => t.kind === "client")) list.push({ id: "clients", label: "Clients" });
+      if (threads.some((t) => t.kind === "project")) {
+        list.push({ id: "projects", label: "Projects", count: unreadChats(threads, (t) => t.kind === "project") });
+      }
+      if (threads.some((t) => t.kind === "client")) {
+        list.push({ id: "clients", label: "Clients", count: unreadChats(threads, (t) => t.kind === "client") });
+      }
+      if (threads.some(isDirectMessage)) {
+        list.push({ id: "direct", label: "DMs", count: unreadChats(threads, isDirectMessage) });
+      }
     }
     return list;
   }, [threads, isClient]);
 
   const visible = useMemo(() => {
     return threads.filter((t) => {
-      if (filter === "unread" && t.unread <= 0) return false;
       if (filter === "projects" && t.kind !== "project") return false;
-      if (filter === "direct" && t.kind !== "direct") return false;
+      if (filter === "direct" && !isDirectMessage(t)) return false;
       if (filter === "clients" && t.kind !== "client") return false;
       return true;
     });
@@ -91,13 +92,11 @@ export default function ChatsScreen() {
           ) : (
             <EmptyState
               icon="chatbubbles-outline"
-              title={filter === "unread" ? "You're all caught up" : "No chats yet"}
+              title="No chats yet"
               body={
-                filter === "unread"
-                  ? "New messages will show up here."
-                  : isClient
-                    ? "Your project chat will appear here once it is enabled."
-                    : "Chats you are part of on the Nizek panel will appear here."
+                isClient
+                  ? "Your project chat will appear here once it is enabled."
+                  : "Chats you are part of on the Nizek panel will appear here."
               }
             />
           )
@@ -117,6 +116,17 @@ export default function ChatsScreen() {
 
 function Separator() {
   return <View style={styles.separator} />;
+}
+
+/** A person-to-person chat. Comment threads share the direct kind and stay out of DMs. */
+function isDirectMessage(thread: InboxThread): boolean {
+  return thread.oneToOne === true;
+}
+
+/** Chats in this list that still have something unread. Absent when that is zero. */
+function unreadChats(threads: InboxThread[], match: (thread: InboxThread) => boolean): number | undefined {
+  const count = threads.reduce((sum, thread) => sum + (match(thread) && thread.unread > 0 ? 1 : 0), 0);
+  return count > 0 ? count : undefined;
 }
 
 const styles = StyleSheet.create({
