@@ -31,6 +31,16 @@ Server routes, auth, and the database live in `Nizek-project`. Feature branches 
 6. On iOS, use system Liquid Glass where that control already is glass. Do not paint a solid bar or a fake blur over it. Android keeps the platform control. Content behind the glass stays black.
 7. The brand is blue. Actions, badges, outgoing bubbles, and positive states come from `src/theme/colors.ts`. Do not introduce green.
 
+## Later
+
+Work we already described and chose to do after the open chat feels right. The peek should reuse that screen, not grow a second set of bubbles.
+
+- **Peek, after the thread.** Press-and-hold already opens a card and does not mark the chat read. Restyle it once `MessageBubble`, voice, and the "N unread messages" line in the thread are the ones we want to keep. No dropdown.
+  - Top bar is neutral. The chat name is white and centered.
+  - Everything already read: the card opens on the latest messages, the same way the first WhatsApp shot sits at the bottom.
+  - Something unread: the "N unread messages" line sits in the middle of the card, so the last thing you saw is above it and what you have not opened is below.
+- **Row slide.** When a new message arrives, that chat moves to the top of the list. Do this only after rows are a fixed height, and only for that one move. Not on filter changes or pull-to-refresh.
+
 ## Out of this sprint until asked
 
 EAS/TestFlight, local Google OAuth, and push-credential setup. They do not block chat slices on the iPhone that is already installed. Android verification starts when the SDK and a device are here. Slices are still written for both platforms.

@@ -41,7 +41,7 @@ export function FilterChips({
             <View style={styles.labelRow}>
               <Text style={[styles.label, active && styles.labelActive]}>{chip.label}</Text>
               {chip.count ? (
-                <Text style={[styles.count, active && styles.labelActive]}>{chip.count}</Text>
+                <Text style={[styles.label, active && styles.labelActive]}>{chip.count}</Text>
               ) : null}
             </View>
           );
@@ -97,5 +97,4 @@ const styles = StyleSheet.create({
   labelRow: { flexDirection: "row", alignItems: "center", gap: space.xs },
   label: { ...type.subhead, color: colors.textSecondary, fontWeight: "500" },
   labelActive: { color: colors.primaryStrong },
-  count: { ...type.subhead, color: colors.textPrimary, fontWeight: "600" },
 });

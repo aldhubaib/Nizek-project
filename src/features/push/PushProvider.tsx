@@ -16,7 +16,7 @@ import { api } from "@/lib/api";
 import { onBeforeSignOut } from "@/lib/auth-client";
 import { APP_VERSION } from "@/lib/config";
 import type { InboxThread, UserEvent } from "@/lib/types";
-import { INBOX_QUERY_KEY } from "@/features/inbox/useInbox";
+import { INBOX_QUERY_KEY, unreadChatCount } from "@/features/inbox/useInbox";
 import { getActiveThread } from "@/features/thread/active-thread";
 import { useChannel, useRealtime, userChannel } from "@/realtime/centrifugo";
 import { getDeviceId } from "./device-id";
@@ -208,8 +208,8 @@ function useNotificationTaps() {
 }
 
 /**
- * - App-icon badge = unread total of the Chats tab (the server sends the same
- *   number with each push; this keeps it right while the app is open).
+ * - App-icon badge = unread chats, same number as the Chats tab. A chat with
+ *   several new messages counts once. This keeps it right while the app is open.
  * - Banners for chats that are now read (here or on another device) go away.
  */
 function useBadgeAndDismissal(memberId: string) {
@@ -222,7 +222,7 @@ function useBadgeAndDismissal(memberId: string) {
 
   useEffect(() => {
     if (!threads) return;
-    const total = threads.reduce((sum, t) => sum + (t.unread ?? 0), 0);
+    const total = unreadChatCount(threads);
     void setBadge(total);
     const read = threads.filter((t) => (t.unread ?? 0) === 0).map((t) => t.id);
     void dismissThreadNotifications(read);
@@ -252,7 +252,7 @@ function useBadgeAndDismissal(memberId: string) {
       // the cache now, and again when the inbox refetch lands.
       forgetBadge();
       const cached = queryClient.getQueryData<InboxThread[]>(INBOX_QUERY_KEY);
-      if (cached) void setBadge(cached.reduce((s, t) => s + (t.unread ?? 0), 0));
+      if (cached) void setBadge(unreadChatCount(cached));
     });
     return () => sub.remove();
   }, [queryClient]);

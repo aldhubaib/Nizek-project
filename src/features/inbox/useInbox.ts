@@ -126,12 +126,12 @@ export function useInbox() {
           ev.linkUrls.map((u) => threadIdFromLinkUrl(String(u))).filter((x): x is string => Boolean(x)),
         );
         if (ids.size === 0) return;
-        patch((threads) => threads.map((t) => (ids.has(t.id) ? { ...t, unread: 0 } : t)));
+        patch((threads) => threads.map((t) => (ids.has(t.id) ? { ...t, unread: 0, markedUnread: false } : t)));
         return;
       }
 
       if (ev.type === "notification.read-all") {
-        patch((threads) => threads.map((t) => ({ ...t, unread: 0 })));
+        patch((threads) => threads.map((t) => ({ ...t, unread: 0, markedUnread: false })));
       }
     },
     () => void syncChanges(),
@@ -140,9 +140,35 @@ export function useInbox() {
   /** Instant: the pill disappears the moment the user opens the chat. */
   const clearUnread = useCallback(
     (threadId: string) => {
-      patch((threads) => threads.map((t) => (t.id === threadId && t.unread > 0 ? { ...t, unread: 0 } : t)));
+      patch((threads) =>
+        threads.map((t) =>
+          t.id === threadId && (t.unread > 0 || t.markedUnread) ? { ...t, unread: 0, markedUnread: false } : t,
+        ),
+      );
     },
     [patch],
+  );
+
+  /** Reminder on this account only. Does not tell the other person. */
+  const rememberUnread = useCallback(
+    (threadId: string) => {
+      patch((threads) => threads.map((t) => (t.id === threadId ? { ...t, markedUnread: true } : t)));
+      void api.markUnread(threadId).catch(() => {
+        void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY });
+      });
+    },
+    [patch, queryClient],
+  );
+
+  /** Mark the chat read from the list. This is a real read, so receipts go out. */
+  const markReadThread = useCallback(
+    (threadId: string) => {
+      clearUnread(threadId);
+      void api.markRead(threadId).catch(() => {
+        void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY });
+      });
+    },
+    [clearUnread, queryClient],
   );
 
   /** Own message sent from the composer: move the row up right away. */
@@ -168,16 +194,29 @@ export function useInbox() {
     error: query.error,
     refetch: query.refetch,
     clearUnread,
+    rememberUnread,
+    markReadThread,
     previewOwnMessage,
   };
 }
 
-/** Sum of unread across threads, for the tab badge. */
+/** Real unread messages, or 1 for a personal reminder that has none. */
+export function inboxAttention(thread: Pick<InboxThread, "unread" | "markedUnread">): number {
+  if (thread.unread > 0) return thread.unread;
+  return thread.markedUnread ? 1 : 0;
+}
+
+/** Chats that still need a look. A chat with four new messages counts once. */
+export function unreadChatCount(threads: Pick<InboxThread, "unread" | "markedUnread">[]): number {
+  return threads.reduce((sum, thread) => sum + (thread.unread > 0 || thread.markedUnread ? 1 : 0), 0);
+}
+
+/** Unread chats, for the Chats tab and the count beside Back. */
 export function useInboxUnreadTotal(): number {
   const { data } = useQuery<InboxThread[]>({
     queryKey: INBOX_QUERY_KEY,
     queryFn: async () => sortThreads((await api.inbox()).threads ?? []),
     staleTime: Infinity,
   });
-  return (data ?? []).reduce((sum, t) => sum + (t.unread ?? 0), 0);
+  return unreadChatCount(data ?? []);
 }

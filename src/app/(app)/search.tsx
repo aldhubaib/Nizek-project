@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
-  Alert,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,48 +11,51 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { GlassView } from "expo-glass-effect";
 import { Ionicons } from "@expo/vector-icons";
 import { Avatar } from "@/components/Avatar";
+import { liquidGlass } from "@/components/liquid-glass";
 import { SearchField } from "@/components/SearchField";
 import { api } from "@/lib/api";
 import { formatInboxTime } from "@/lib/format";
-import type { InboxThread, MessageSearchHit, Person } from "@/lib/types";
-import { INBOX_QUERY_KEY, useInbox } from "@/features/inbox/useInbox";
+import type { FileSearchHit, FileSearchKind, InboxThread, MessageSearchHit } from "@/lib/types";
+import { useInbox } from "@/features/inbox/useInbox";
 import { clearRecents, loadRecents, rememberRecent, type SearchRecent } from "@/features/search/recents";
-import { useIsClient } from "@/features/session/me";
-import { colors, memberColor, space, type } from "@/theme";
+import { avatarSize, colors, radius, space, type } from "@/theme";
 
 const SHOWN = 8;
 const NO_HITS: MessageSearchHit[] = [];
+const NO_FILES: FileSearchHit[] = [];
 
-function isOneToOne(thread: InboxThread): boolean {
-  return thread.oneToOne === true || (thread.oneToOne == null && thread.subtitle === "Direct message");
-}
+const FILE_ICON: Record<FileSearchKind, "image-outline" | "videocam-outline" | "mic-outline" | "document-text-outline"> = {
+  image: "image-outline",
+  video: "videocam-outline",
+  audio: "mic-outline",
+  file: "document-text-outline",
+};
 
 export default function SearchScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const queryClient = useQueryClient();
-  const isClient = useIsClient();
   const { threads } = useInbox();
   const [query, setQuery] = useState("");
   const [recents, setRecents] = useState<SearchRecent[]>([]);
-  const [result, setResult] = useState<{ q: string; hits: MessageSearchHit[]; hasMore: boolean }>({
+  const [result, setResult] = useState<{
+    q: string;
+    hits: MessageSearchHit[];
+    hasMore: boolean;
+    files: FileSearchHit[];
+    filesHasMore: boolean;
+  }>({
     q: "",
     hits: [],
     hasMore: false,
+    files: [],
+    filesHasMore: false,
   });
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState<"messages" | "files" | null>(null);
   const seq = useRef(0);
-
-  const peopleQuery = useQuery({
-    queryKey: ["people"],
-    queryFn: async () => (await api.people()).people,
-    enabled: !isClient,
-    staleTime: 60_000,
-  });
 
   useEffect(() => {
     void loadRecents().then(setRecents);
@@ -69,7 +73,13 @@ export default function SearchScreen() {
       api.searchMessages(q, null, ctrl.signal).then(
         (res) => {
           if (id !== seq.current) return;
-          setResult({ q, hits: res.messages, hasMore: res.hasMore });
+          setResult({
+            q,
+            hits: res.messages,
+            hasMore: res.hasMore,
+            files: res.files ?? [],
+            filesHasMore: res.filesHasMore ?? false,
+          });
         },
         (err: unknown) => {
           if (id !== seq.current) return;
@@ -84,21 +94,9 @@ export default function SearchScreen() {
     };
   }, [q]);
 
-  const people = useMemo(() => {
-    if (!needle || isClient) return [];
-    return (peopleQuery.data ?? [])
-      .filter(
-        (person) =>
-          person.name.toLowerCase().includes(needle) || person.email.toLowerCase().includes(needle),
-      )
-      .slice(0, SHOWN);
-  }, [peopleQuery.data, needle, isClient]);
-
   const chats = useMemo(() => {
     if (!needle) return [];
-    return threads
-      .filter((thread) => !isOneToOne(thread) && thread.name.toLowerCase().includes(needle))
-      .slice(0, SHOWN);
+    return threads.filter((thread) => thread.name.toLowerCase().includes(needle)).slice(0, SHOWN);
   }, [threads, needle]);
 
   const remember = useCallback(async (item: SearchRecent) => {
@@ -116,46 +114,52 @@ export default function SearchScreen() {
     [remember, router],
   );
 
-  const openPerson = useCallback(
-    async (person: Person) => {
-      try {
-        const { threadId } = await api.openDm(person.id);
-        await remember({ kind: "person", id: person.id });
-        void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY });
-        router.push({ pathname: "/chat/[threadId]", params: { threadId } });
-      } catch (err) {
-        Alert.alert("Couldn't open chat", err instanceof Error ? err.message : "Try again.");
-      }
-    },
-    [remember, queryClient, router],
-  );
-
   const hits = result.q === q ? result.hits : NO_HITS;
+  const files = result.q === q ? result.files : NO_FILES;
   const hasMore = result.q === q && result.hasMore;
+  const filesHasMore = result.q === q && result.filesHasMore;
   const showResults = q.length > 0;
   const pending = q.length >= 2 && result.q !== q && !searchError;
 
   const loadMore = useCallback(async () => {
     const last = hits[hits.length - 1];
     if (!last || !hasMore || loadingMore || q.length < 2) return;
-    setLoadingMore(true);
+    setLoadingMore("messages");
     try {
       const res = await api.searchMessages(q, { before: last.createdAt, beforeId: last.id });
       setResult((prev) =>
-        prev.q === q ? { q, hits: [...prev.hits, ...res.messages], hasMore: res.hasMore } : prev,
+        prev.q === q ? { ...prev, hits: [...prev.hits, ...res.messages], hasMore: res.hasMore } : prev,
       );
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : "Couldn't search");
     } finally {
-      setLoadingMore(false);
+      setLoadingMore(null);
     }
   }, [hits, hasMore, loadingMore, q]);
+
+  const loadMoreFiles = useCallback(async () => {
+    const last = files[files.length - 1];
+    if (!last || !filesHasMore || loadingMore || q.length < 2) return;
+    setLoadingMore("files");
+    try {
+      const res = await api.searchMessages(q, { fileBefore: last.createdAt, fileBeforeId: last.id });
+      setResult((prev) =>
+        prev.q === q
+          ? { ...prev, files: [...prev.files, ...(res.files ?? [])], filesHasMore: res.filesHasMore ?? false }
+          : prev,
+      );
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : "Couldn't search");
+    } finally {
+      setLoadingMore(null);
+    }
+  }, [files, filesHasMore, loadingMore, q]);
 
   const nothing =
     showResults &&
     !searchError &&
-    people.length === 0 &&
     chats.length === 0 &&
+    files.length === 0 &&
     hits.length === 0 &&
     !pending;
 
@@ -174,12 +178,13 @@ export default function SearchScreen() {
         <SearchField value={query} onChangeText={setQuery} autoFocus bare placeholder="Search" />
       </View>
 
+      <KeyboardAvoidingView style={styles.body} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      {showResults ? (
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         contentContainerStyle={{ paddingBottom: insets.bottom + space.xxl }}
       >
-        {showResults ? (
           <>
             {chats.length > 0 ? (
               <Section title="Chats">
@@ -210,41 +215,48 @@ export default function SearchScreen() {
               </Section>
             ) : null}
 
-            {people.length > 0 ? (
-              <Section title="People">
-                {people.map((person) => (
+            {pending ? <ActivityIndicator color={colors.textSecondary} style={styles.spinner} /> : null}
+
+            {files.length > 0 ? (
+              <Section title="Files">
+                {files.map((file) => (
                   <Pressable
-                    key={person.id}
-                    onPress={() => void openPerson(person)}
+                    key={file.id}
+                    onPress={() => openChat(file.threadId, file.messageId)}
                     style={({ pressed }) => [styles.row, pressed && styles.pressed]}
                     accessibilityRole="button"
-                    accessibilityLabel={person.name}
+                    accessibilityLabel={`${file.name}, in ${file.threadName}`}
                   >
-                    <Avatar uri={person.imageUrl} name={person.name} color={memberColor(person.id)} size={44} />
+                    <View style={styles.fileGlyph}>
+                      <Ionicons name={FILE_ICON[file.kind]} size={22} color={colors.primaryStrong} />
+                    </View>
                     <View style={styles.rowBody}>
-                      <Text style={styles.rowTitle} numberOfLines={1}>
-                        {person.name}
-                      </Text>
+                      <View style={styles.hitTop}>
+                        <Text style={[styles.rowTitle, styles.fileName]} numberOfLines={1}>
+                          <Highlighted text={file.name} start={file.matchStart} end={file.matchEnd} />
+                        </Text>
+                        <Text style={styles.time}>{formatInboxTime(file.createdAt)}</Text>
+                      </View>
                       <Text style={styles.rowSub} numberOfLines={1}>
-                        {person.email}
+                        {file.threadName}
                       </Text>
                     </View>
                   </Pressable>
                 ))}
-              </Section>
-            ) : !isClient && peopleQuery.isError ? (
-              <Section title="People">
-                <Text style={styles.error}>
-                  {peopleQuery.error instanceof Error ? peopleQuery.error.message : "Couldn't load people"}
-                </Text>
+                {filesHasMore ? (
+                  <Pressable onPress={() => void loadMoreFiles()} style={styles.more} accessibilityRole="button">
+                    {loadingMore === "files" ? (
+                      <ActivityIndicator color={colors.textSecondary} />
+                    ) : (
+                      <Text style={styles.moreLabel}>More files</Text>
+                    )}
+                  </Pressable>
+                ) : null}
               </Section>
             ) : null}
 
-            {q.length >= 2 && (pending || searchError || hits.length > 0) ? (
+            {searchError || hits.length > 0 ? (
               <Section title="Messages">
-                {pending && hits.length === 0 ? (
-                  <ActivityIndicator color={colors.textSecondary} style={styles.spinner} />
-                ) : null}
                 {searchError ? <Text style={styles.error}>{searchError}</Text> : null}
                 {hits.map((hit) => (
                   <Pressable
@@ -273,7 +285,7 @@ export default function SearchScreen() {
                 ))}
                 {hasMore ? (
                   <Pressable onPress={() => void loadMore()} style={styles.more} accessibilityRole="button">
-                    {loadingMore ? (
+                    {loadingMore === "messages" ? (
                       <ActivityIndicator color={colors.textSecondary} />
                     ) : (
                       <Text style={styles.moreLabel}>More messages</Text>
@@ -287,19 +299,18 @@ export default function SearchScreen() {
               <Text style={styles.empty}>No results for “{q}”.</Text>
             ) : null}
           </>
-        ) : (
-          <Recents
-            recents={recents}
-            people={peopleQuery.data ?? []}
-            threads={threads}
-            onPerson={(person) => void openPerson(person)}
-            onChat={(threadId) => openChat(threadId)}
-            onClear={() => {
-              void clearRecents().then(() => setRecents([]));
-            }}
-          />
-        )}
       </ScrollView>
+      ) : (
+        <Recents
+          recents={recents}
+          threads={threads}
+          onChat={(threadId) => openChat(threadId)}
+          onClear={() => {
+            void clearRecents().then(() => setRecents([]));
+          }}
+        />
+      )}
+      </KeyboardAvoidingView>
     </View>
   );
 }
@@ -326,58 +337,106 @@ function Highlighted({ text, start, end }: { text: string; start: number; end: n
 
 function Recents({
   recents,
-  people,
   threads,
-  onPerson,
   onChat,
   onClear,
 }: {
   recents: SearchRecent[];
-  people: Person[];
   threads: InboxThread[];
-  onPerson: (person: Person) => void;
   onChat: (threadId: string) => void;
   onClear: () => void;
 }) {
+  const insets = useSafeAreaInsets();
   const rows = recents.flatMap((recent) => {
-    if (recent.kind === "person") {
-      const person = people.find((item) => item.id === recent.id);
-      return person ? [{ key: `person-${person.id}`, name: person.name, uri: person.imageUrl, color: memberColor(person.id), onPress: () => onPerson(person) }] : [];
-    }
+    if (recent.kind !== "chat") return [];
     const thread = threads.find((item) => item.id === recent.id);
-    return thread
-      ? [{ key: `chat-${thread.id}`, name: thread.name, uri: thread.logoUrl ?? thread.peerImageUrl, color: thread.avatar, onPress: () => onChat(thread.id) }]
-      : [];
+    return thread ? [thread] : [];
   });
 
   if (rows.length === 0) {
-    return <Text style={styles.hint}>Search for a person, a chat, or something that was said.</Text>;
+    return (
+      <View style={styles.emptyState}>
+        <Ionicons name="search-outline" size={40} color={colors.textTertiary} />
+        <Text style={styles.hint}>Search for a chat, a file, or something that was said.</Text>
+      </View>
+    );
   }
 
   return (
+    <ScrollView
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+      contentContainerStyle={{ paddingBottom: insets.bottom + space.xxl }}
+    >
     <View style={styles.section}>
       <View style={styles.recentHead}>
-        <Text style={styles.sectionTitle}>Recent</Text>
-        <Pressable onPress={onClear} hitSlop={8} accessibilityRole="button" accessibilityLabel="Clear all">
-          <Text style={styles.clear}>Clear all</Text>
-        </Pressable>
+        <Text style={styles.recentTitle}>Recent</Text>
+        <ClearAll onPress={onClear} />
       </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.recentRow}>
-        {rows.map((row) => (
-          <Pressable key={row.key} onPress={row.onPress} style={styles.recentItem} accessibilityRole="button" accessibilityLabel={row.name}>
-            <Avatar uri={row.uri} name={row.name} color={row.color} size={64} />
-            <Text style={styles.recentName} numberOfLines={2}>
-              {row.name}
+      {rows.map((thread) => (
+        <Pressable
+          key={thread.id}
+          onPress={() => onChat(thread.id)}
+          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+          accessibilityRole="button"
+          accessibilityLabel={thread.name}
+        >
+          <Avatar
+            uri={thread.logoUrl ?? thread.peerImageUrl}
+            name={thread.name}
+            color={thread.avatar}
+            size={avatarSize.row}
+          />
+          <View style={styles.rowBody}>
+            <Text style={styles.rowTitle} numberOfLines={1}>
+              {thread.name}
             </Text>
-          </Pressable>
-        ))}
-      </ScrollView>
+            {thread.subtitle ? (
+              <Text style={styles.rowSub} numberOfLines={1}>
+                {thread.subtitle}
+              </Text>
+            ) : null}
+          </View>
+        </Pressable>
+      ))}
     </View>
+    </ScrollView>
+  );
+}
+
+/** Padded pill, centered on the Recent title. Glass on iOS 26, a solid fill elsewhere. */
+function ClearAll({ onPress }: { onPress: () => void }) {
+  const glass = liquidGlass();
+  const label = <Text style={styles.clearLabel}>Clear all</Text>;
+  return (
+    <Pressable
+      onPress={onPress}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityLabel="Clear all"
+      style={({ pressed }) => [pressed && !glass && styles.pressed]}
+    >
+      {glass ? (
+        <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive style={styles.clearButton}>
+          {label}
+        </GlassView>
+      ) : (
+        <View style={[styles.clearButton, styles.clearSolid]}>{label}</View>
+      )}
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.screen },
+  body: { flex: 1 },
+  emptyState: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: space.xl,
+    gap: space.md,
+  },
   bar: {
     flexDirection: "row",
     alignItems: "center",
@@ -415,10 +474,32 @@ const styles = StyleSheet.create({
   more: { minHeight: 44, alignItems: "center", justifyContent: "center" },
   moreLabel: { ...type.subhead, color: colors.primaryStrong },
   empty: { ...type.body, color: colors.textSecondary, paddingHorizontal: space.lg, paddingTop: space.xl },
-  hint: { ...type.body, color: colors.textSecondary, paddingHorizontal: space.lg, paddingTop: space.xl },
-  recentHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingRight: space.lg },
-  clear: { ...type.subhead, color: colors.primary },
-  recentRow: { paddingHorizontal: space.lg, gap: space.lg, paddingTop: space.sm },
-  recentItem: { width: 76, alignItems: "center", gap: space.sm },
-  recentName: { ...type.footnote, color: colors.textPrimary, textAlign: "center" },
+  hint: { ...type.body, color: colors.textSecondary, textAlign: "center" },
+  fileGlyph: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceElevated,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  fileName: { flex: 1 },
+  recentHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: space.lg,
+    marginBottom: space.sm,
+  },
+  recentTitle: { fontSize: 22, fontWeight: "700", color: colors.textPrimary },
+  clearButton: {
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    minHeight: 36,
+    borderRadius: radius.pill,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  clearSolid: { backgroundColor: colors.surfaceElevated },
+  clearLabel: { ...type.subhead, color: colors.textPrimary, fontWeight: "600" },
 });

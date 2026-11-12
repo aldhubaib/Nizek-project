@@ -2,6 +2,7 @@ import { API_URL } from "./config";
 import { sessionCookie } from "./auth-client";
 import type {
   AttachmentInput,
+  FileSearchHit,
   ImportantMessage,
   InboxResponse,
   LinkPreview,
@@ -95,6 +96,8 @@ export const api = {
       `/api/mobile/threads/${enc(threadId)}/read`,
       { method: "POST" },
     ),
+  markUnread: (threadId: string) =>
+    request<{ ok: true }>(`/api/mobile/threads/${enc(threadId)}/unread`, { method: "POST" }),
   typing: (threadId: string) =>
     request<{ ok: true }>(`/api/mobile/threads/${enc(threadId)}/typing`, { method: "POST" }),
 
@@ -121,18 +124,24 @@ export const api = {
     request<{ threadId: string }>("/api/mobile/dm", { method: "POST", body: { memberId } }),
   searchMessages: (
     q: string,
-    cursor: { before: string; beforeId: string } | null,
+    cursor: { before: string; beforeId: string } | { fileBefore: string; fileBeforeId: string } | null,
     signal?: AbortSignal,
   ) => {
     const params = new URLSearchParams({ q });
-    if (cursor) {
+    if (cursor && "before" in cursor) {
       params.set("before", cursor.before);
       params.set("beforeId", cursor.beforeId);
     }
-    return request<{ messages: MessageSearchHit[]; hasMore: boolean }>(
-      `/api/mobile/search?${params.toString()}`,
-      { signal },
-    );
+    if (cursor && "fileBefore" in cursor) {
+      params.set("fileBefore", cursor.fileBefore);
+      params.set("fileBeforeId", cursor.fileBeforeId);
+    }
+    return request<{
+      messages: MessageSearchHit[];
+      hasMore: boolean;
+      files: FileSearchHit[];
+      filesHasMore: boolean;
+    }>(`/api/mobile/search?${params.toString()}`, { signal });
   },
 
   /** Open Graph summary for the first link in a message (panel route, cached there). */

@@ -4,21 +4,25 @@ import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, space, type } from "@/theme";
 import type { InboxThread } from "@/lib/types";
-import { useInbox } from "@/features/inbox/useInbox";
+import { inboxAttention, useInbox } from "@/features/inbox/useInbox";
 import { useInboxTyping } from "@/features/inbox/useInboxTyping";
 import { ChatRow } from "@/features/inbox/ChatRow";
+import { ChatPeek } from "@/features/inbox/ChatPeek";
 import { FilterChips, type ChipDef, type InboxFilter } from "@/features/inbox/FilterChips";
 import { SearchField } from "@/components/SearchField";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
-import { useIsClient } from "@/features/session/me";
+import { useIsClient, useMe } from "@/features/session/me";
 
 export default function ChatsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const isClient = useIsClient();
-  const { threads, isLoading, isRefreshing, error, refetch, clearUnread } = useInbox();
+  const { threads, isLoading, isRefreshing, error, refetch, clearUnread, rememberUnread, markReadThread } = useInbox();
   const typing = useInboxTyping();
+  const me = useMe();
   const [filter, setFilter] = useState<InboxFilter>("all");
+  const [swipedId, setSwipedId] = useState<string | null>(null);
+  const [peek, setPeek] = useState<InboxThread | null>(null);
 
   const chips = useMemo<ChipDef[]>(() => {
     const list: ChipDef[] = [{ id: "all", label: "All" }];
@@ -47,11 +51,26 @@ export default function ChatsScreen() {
 
   const open = useCallback(
     (thread: InboxThread) => {
+      setSwipedId(null);
       clearUnread(thread.id);
       router.push({ pathname: "/chat/[threadId]", params: { threadId: thread.id } });
     },
     [router, clearUnread],
   );
+
+  const onUnreadAction = useCallback(
+    (thread: InboxThread) => {
+      setSwipedId(null);
+      if (inboxAttention(thread) > 0) markReadThread(thread.id);
+      else rememberUnread(thread.id);
+    },
+    [markReadThread, rememberUnread],
+  );
+
+  const onPeek = useCallback((thread: InboxThread) => {
+    setSwipedId(null);
+    setPeek(thread);
+  }, []);
 
   const header = (
     <View>
@@ -75,7 +94,17 @@ export default function ChatsScreen() {
       <FlatList
         data={blocked ? [] : visible}
         keyExtractor={(t) => t.id}
-        renderItem={({ item }) => <ChatRow thread={item} typing={typing.has(item.id)} onPress={open} />}
+        renderItem={({ item }) => (
+          <ChatRow
+            thread={item}
+            typing={typing.has(item.id)}
+            swiped={swipedId === item.id}
+            onSwipe={(openSwipe) => setSwipedId(openSwipe ? item.id : null)}
+            onPress={open}
+            onPeek={onPeek}
+            onUnreadAction={onUnreadAction}
+          />
+        )}
         ListHeaderComponent={header}
         ItemSeparatorComponent={Separator}
         ListEmptyComponent={
@@ -108,8 +137,10 @@ export default function ChatsScreen() {
         }
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
+        onScrollBeginDrag={() => setSwipedId(null)}
         initialNumToRender={14}
       />
+      {peek ? <ChatPeek thread={peek} memberId={me.user.id} onClose={() => setPeek(null)} /> : null}
     </View>
   );
 }
@@ -123,9 +154,9 @@ function isDirectMessage(thread: InboxThread): boolean {
   return thread.oneToOne === true;
 }
 
-/** Chats in this list that still have something unread. Absent when that is zero. */
+/** Chats in this list that still need attention. Absent when that is zero. */
 function unreadChats(threads: InboxThread[], match: (thread: InboxThread) => boolean): number | undefined {
-  const count = threads.reduce((sum, thread) => sum + (match(thread) && thread.unread > 0 ? 1 : 0), 0);
+  const count = threads.reduce((sum, thread) => sum + (match(thread) && inboxAttention(thread) > 0 ? 1 : 0), 0);
   return count > 0 ? count : undefined;
 }
 

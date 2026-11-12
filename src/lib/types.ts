@@ -31,11 +31,13 @@ export type InboxThread = {
   lastAuthor: string;
   lastAt: string;
   unread: number;
+  /** Personal reminder. Can be set when unread is 0. Their read receipt is unchanged. */
+  markedUnread?: boolean;
   avatar: string; // hex colour for the initials avatar
   initials: string;
   inactive: boolean;
   readOnly?: boolean;
-  /** A 1:1 direct message. Search lists the person, not this row, under People. */
+  /** A 1:1 direct message. Search lists it under Chats, by the other person's name. */
   oneToOne?: boolean;
 };
 
@@ -44,6 +46,21 @@ export type Person = {
   name: string;
   email: string;
   imageUrl: string | null;
+};
+
+export type FileSearchKind = "image" | "video" | "audio" | "file";
+
+export type FileSearchHit = {
+  id: string;
+  messageId: string;
+  threadId: string;
+  threadName: string;
+  name: string;
+  contentType: string | null;
+  kind: FileSearchKind;
+  createdAt: string;
+  matchStart: number;
+  matchEnd: number;
 };
 
 export type MessageSearchHit = {
