@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   StyleSheet,
@@ -11,13 +10,19 @@ import {
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type ScrollViewProps,
 } from "react-native";
+import { KeyboardChatScrollView } from "react-native-keyboard-controller";
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import { GlassView } from "expo-glass-effect";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useQueryClient } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, radius, space, type } from "@/theme";
+import { formatDayChip } from "@/lib/format";
 import type { Attachment, InboxThread, Message } from "@/lib/types";
 import { INBOX_QUERY_KEY, useInboxUnreadTotal } from "@/features/inbox/useInbox";
 import { useThread, localAttachment } from "@/features/thread/useThread";
@@ -26,11 +31,26 @@ import { MessageBubble, previewOf } from "@/features/thread/MessageBubble";
 import { SwipeToReply } from "@/features/thread/SwipeToReply";
 import { SystemCard, cardFor, isCardMessage } from "@/features/thread/SystemCard";
 import { Composer, type ComposerMode } from "@/features/thread/Composer";
-import { ChatHeader } from "@/features/thread/ChatHeader";
-import { MessageActions, type ActionTarget, type MessageAction } from "@/features/thread/MessageActions";
+import { KeyboardDock } from "@/features/thread/KeyboardDock";
+import { ChatHeader, HEADER_ROW } from "@/features/thread/ChatHeader";
+import { ThreadSearch } from "@/features/thread/ThreadSearch";
+import { MessageActions, type DeleteScope, type MessageAction } from "@/features/thread/MessageActions";
+import type { HeldMessage } from "@/features/thread/held-message";
 import { ImageViewer, VideoViewer } from "@/features/thread/Attachments";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
+import { liquidGlass } from "@/components/liquid-glass";
 import { useIsClient } from "@/features/session/me";
+
+/** Height of the floating capsule, so the last message and the jump button clear it. */
+const COMPOSER_PILL = 48;
+const VIEWABILITY = { itemVisiblePercentThreshold: 30 };
+
+function dayLabel(item: ListItem): string {
+  if (item.type === "day") return item.label;
+  if (item.type === "message" || item.type === "card") return formatDayChip(item.message.createdAt);
+  if (item.type === "pending") return formatDayChip(item.item.createdAt);
+  return "";
+}
 
 export default function ChatScreen() {
   const { threadId, messageId: messageParam } = useLocalSearchParams<{
@@ -38,6 +58,16 @@ export default function ChatScreen() {
     messageId?: string;
   }>();
   const messageId = Array.isArray(messageParam) ? messageParam[0] : messageParam;
+  const insets = useSafeAreaInsets();
+  // The list fills the screen. This is the part of the keyboard the capsule
+  // was already floating above, so the messages only move the rest of the way.
+  const keyboardOffset = Math.max(insets.bottom - space.sm, 0);
+  const renderScrollComponent = useCallback(
+    (props: ScrollViewProps) => (
+      <KeyboardChatScrollView {...props} inverted keyboardLiftBehavior="always" offset={keyboardOffset} />
+    ),
+    [keyboardOffset],
+  );
   const router = useRouter();
   const queryClient = useQueryClient();
   const inboxUnread = useInboxUnreadTotal();
@@ -53,11 +83,31 @@ export default function ChatScreen() {
   });
   const mode: ComposerMode = modeState.threadId === threadId ? modeState.mode : { kind: "new", replyTo: null };
   const setMode = useCallback((m: ComposerMode) => setModeState({ threadId, mode: m }), [threadId]);
-  const [actionTarget, setActionTarget] = useState<ActionTarget | null>(null);
+  const [actionTarget, setActionTarget] = useState<HeldMessage | null>(null);
+  const [openedAt, setOpenedAt] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
   const [viewerImage, setViewerImage] = useState<Attachment | null>(null);
   const [viewerVideo, setViewerVideo] = useState<Attachment | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const seekId = useRef<string | null>(null);
+  const [seekTick, setSeekTick] = useState(0);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const [scrollDate, setScrollDate] = useState("");
+  const [dateOn, setDateOn] = useState(false);
+  const dateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragging = useRef(false);
+  const showJump = awayFromBottom || t.newBelow > 0 || t.anchored;
+  const jumpOpacity = useSharedValue(showJump ? 1 : 0);
+  useEffect(() => {
+    jumpOpacity.value = withTiming(showJump ? 1 : 0, { duration: 180 });
+  }, [showJump, jumpOpacity]);
+  const jumpFade = useAnimatedStyle(() => ({ opacity: jumpOpacity.value }));
+  const dateOpacity = useSharedValue(0);
+  useEffect(() => {
+    dateOpacity.value = withTiming(dateOn && scrollDate ? 1 : 0, { duration: 200 });
+  }, [dateOn, scrollDate, dateOpacity]);
+  const dateFade = useAnimatedStyle(() => ({ opacity: dateOpacity.value }));
 
   // Title straight from the chat list so the header never flashes empty.
   const inboxRow = queryClient.getQueryData<InboxThread[]>(INBOX_QUERY_KEY)?.find((x) => x.id === threadId);
@@ -90,15 +140,61 @@ export default function ChatScreen() {
   const showTaskRef = !t.meta?.target.taskId;
 
   // ── Scrolling ──────────────────────────────────────────────────────────────
+  const revealDate = useCallback(() => {
+    setDateOn(true);
+    if (dateTimer.current) clearTimeout(dateTimer.current);
+    dateTimer.current = setTimeout(() => setDateOn(false), 3000);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (dateTimer.current) clearTimeout(dateTimer.current);
+    },
+    [],
+  );
+
+  const onViewableItemsChanged = useCallback(
+    ({ viewableItems }: { viewableItems: { index?: number | null; item?: ListItem | null }[] }) => {
+      const ranked = viewableItems.filter((token) => token.index != null && token.item);
+      ranked.sort((a, b) => (b.index ?? 0) - (a.index ?? 0));
+      for (const token of ranked) {
+        if (!token.item) continue;
+        const label = dayLabel(token.item);
+        if (!label) continue;
+        setScrollDate((prev) => (prev === label ? prev : label));
+        return;
+      }
+    },
+    [],
+  );
+
   const onScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const y = e.nativeEvent.contentOffset.y;
       const away = y > 240;
       setAwayFromBottom((prev) => (prev === away ? prev : away));
       if (!away && t.newBelow > 0) t.clearNewBelow();
+      if (dragging.current) revealDate();
     },
-    [t],
+    [t, revealDate],
   );
+
+  const onScrollBeginDrag = useCallback(() => {
+    dragging.current = true;
+    revealDate();
+  }, [revealDate]);
+
+  const onScrollEndDrag = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (Math.abs(e.nativeEvent.velocity?.y ?? 0) < 0.1) dragging.current = false;
+  }, []);
+
+  const onMomentumScrollBegin = useCallback(() => {
+    dragging.current = true;
+  }, []);
+
+  const onMomentumScrollEnd = useCallback(() => {
+    dragging.current = false;
+  }, []);
 
   const scrollToBottom = useCallback(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
@@ -121,6 +217,23 @@ export default function ChatScreen() {
     };
   }, [messageId, t.loading, items]);
 
+  useEffect(() => {
+    const id = seekId.current;
+    if (!id) return;
+    const index = items.findIndex((it) => it.key === id);
+    if (index < 0) return;
+    seekId.current = null;
+    const timer = setTimeout(() => {
+      listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
+      setHighlightId(id);
+    }, 80);
+    const clear = setTimeout(() => setHighlightId((cur) => (cur === id ? null : cur)), 1700);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(clear);
+    };
+  }, [seekTick, items]);
+
   const jumpToMessage = useCallback(
     (id: string) => {
       const index = items.findIndex((it) => it.key === id);
@@ -136,9 +249,15 @@ export default function ChatScreen() {
   );
 
   // ── Message actions ────────────────────────────────────────────────────────
-  const openActions = useCallback((m: Message) => {
+  const openActions = useCallback((held: HeldMessage) => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    setActionTarget({ message: m, openedAt: Date.now() });
+    setOpenedAt(Date.now());
+    setActionTarget(held);
+  }, []);
+
+  const showCopied = useCallback((text: string) => {
+    setToast(text);
+    setTimeout(() => setToast((cur) => (cur === text ? null : cur)), 1600);
   }, []);
 
   /** Swipe-to-reply and the "Reply" action both land here. */
@@ -158,10 +277,14 @@ export default function ChatScreen() {
         case "reply":
           setMode({ kind: "new", replyTo: m });
           break;
-        case "copy":
-          // Cards copy their readable summary, not the encoded payload.
-          void Clipboard.setStringAsync(isCardMessage(m) ? previewOf(m) : m.body);
+        case "copy": {
+          const text = isCardMessage(m) ? previewOf(m) : m.body;
+          void Clipboard.setStringAsync(text).then(
+            (ok) => showCopied(ok ? "Copied" : "Couldn't copy"),
+            () => showCopied("Couldn't copy"),
+          );
           break;
+        }
         case "star":
           void t.toggleImportant(m.id);
           break;
@@ -169,21 +292,22 @@ export default function ChatScreen() {
           setMode({ kind: "edit", message: m });
           break;
         case "delete":
-          Alert.alert("Delete message?", "This removes it for everyone in the chat.", [
-            { text: "Cancel", style: "cancel" },
-            {
-              text: "Delete",
-              style: "destructive",
-              onPress: () =>
-                void t.remove(m.id).catch((e: unknown) => {
-                  Alert.alert("Couldn't delete", e instanceof Error ? e.message : "Please try again.");
-                }),
-            },
-          ]);
           break;
       }
     },
-    [actionTarget, t, setMode],
+    [actionTarget, t, setMode, showCopied],
+  );
+
+  const deleteHeld = useCallback(
+    (scope: DeleteScope) => {
+      const m = actionTarget?.message;
+      setActionTarget(null);
+      if (!m) return;
+      void t.remove(m.id, scope).catch((e: unknown) => {
+        Alert.alert("Couldn't delete", e instanceof Error ? e.message : "Please try again.");
+      });
+    },
+    [actionTarget, t],
   );
 
   const reactFromSheet = useCallback(
@@ -219,7 +343,7 @@ export default function ChatScreen() {
         case "day":
           return (
             <View style={styles.chipRow}>
-              <View style={styles.chip}>
+              <View style={styles.dateBadge}>
                 <Text style={styles.chipText}>{item.label}</Text>
               </View>
             </View>
@@ -244,6 +368,7 @@ export default function ChatScreen() {
                   message={m}
                   outgoing={outgoing}
                   showAuthor={isGroup && !outgoing}
+                  gutter={isGroup && !outgoing}
                   tail
                   replyTo={m.replyToId ? (t.byId.get(m.replyToId) ?? null) : null}
                   receipt={null}
@@ -324,6 +449,7 @@ export default function ChatScreen() {
                   message={m}
                   outgoing={item.outgoing}
                   showAuthor={item.showAuthor}
+                  gutter={isGroup && !item.outgoing}
                   tail={item.tail}
                   replyTo={m.replyToId ? (t.byId.get(m.replyToId) ?? null) : null}
                   receipt={item.receipt}
@@ -346,12 +472,7 @@ export default function ChatScreen() {
   );
 
   return (
-    <KeyboardAvoidingView
-      style={styles.screen}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-    >
-      <ChatHeader meta={t.meta} title={title} typingNames={typingNames} inboxUnread={inboxUnread} onBack={goBack} />
-
+    <View style={styles.screen}>
       <View style={styles.body}>
         {t.loading ? (
           <LoadingState />
@@ -374,6 +495,12 @@ export default function ChatScreen() {
               onEndReached={() => void t.loadOlder()}
               onEndReachedThreshold={0.6}
               onScroll={onScroll}
+              onScrollBeginDrag={onScrollBeginDrag}
+              onScrollEndDrag={onScrollEndDrag}
+              onMomentumScrollBegin={onMomentumScrollBegin}
+              onMomentumScrollEnd={onMomentumScrollEnd}
+              onViewableItemsChanged={onViewableItemsChanged}
+              viewabilityConfig={VIEWABILITY}
               scrollEventThrottle={64}
               onScrollToIndexFailed={(info) => {
                 listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: true });
@@ -398,7 +525,16 @@ export default function ChatScreen() {
                   <EmptyState icon="chatbubble-ellipses-outline" title="No messages yet" body="Say hello 👋" />
                 </View>
               }
-              contentContainerStyle={items.length === 0 ? styles.emptyList : styles.listContent}
+              contentContainerStyle={
+                items.length === 0
+                  ? styles.emptyList
+                  : [styles.listContent, {
+                      paddingTop: space.sm + COMPOSER_PILL + insets.bottom,
+                      paddingBottom: insets.top + HEADER_ROW,
+                    }]
+              }
+              renderScrollComponent={renderScrollComponent}
+              automaticallyAdjustKeyboardInsets={false}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
               // Keep the view still while older pages load above; follow new
@@ -410,25 +546,36 @@ export default function ChatScreen() {
               windowSize={9}
             />
 
-            {awayFromBottom || t.newBelow > 0 || t.anchored ? (
-              <Pressable
-                onPress={t.anchored ? t.jumpToLatest : scrollToBottom}
-                style={styles.fab}
-                accessibilityRole="button"
-                accessibilityLabel="Scroll to latest"
-              >
-                <Ionicons name="chevron-down" size={22} color={colors.textPrimary} />
-                {t.newBelow > 0 ? (
-                  <View style={styles.fabBadge}>
-                    <Text style={styles.fabBadgeText}>{t.newBelow > 99 ? "99+" : t.newBelow}</Text>
-                  </View>
-                ) : null}
-              </Pressable>
-            ) : null}
+            <KeyboardDock
+              closed={-(insets.bottom + COMPOSER_PILL + space.sm)}
+              opened={-(COMPOSER_PILL + space.sm * 2)}
+              style={styles.fabDock}
+              pointerEvents={showJump ? "box-none" : "none"}
+            >
+              <Animated.View style={jumpFade} pointerEvents={showJump ? "auto" : "none"}>
+                <JumpButton
+                  count={t.newBelow}
+                  onPress={t.anchored ? t.jumpToLatest : scrollToBottom}
+                />
+              </Animated.View>
+            </KeyboardDock>
+            <Animated.View pointerEvents="none" style={[styles.dateFloat, { top: insets.top + HEADER_ROW }, dateFade]}>
+              {scrollDate ? (
+                <View style={styles.dateBadge}>
+                  <Text style={styles.chipText}>{scrollDate}</Text>
+                </View>
+              ) : null}
+            </Animated.View>
           </View>
         )}
 
         {t.meta ? (
+          <KeyboardDock
+            closed={-insets.bottom}
+            opened={-space.sm}
+            pointerEvents="box-none"
+            style={styles.composerDock}
+          >
           <Composer
             meta={t.meta}
             mode={mode}
@@ -441,20 +588,75 @@ export default function ChatScreen() {
             onSaveEdit={t.edit}
             onTyping={t.notifyTyping}
           />
+          </KeyboardDock>
         ) : null}
       </View>
+
+      <ChatHeader
+        meta={t.meta}
+        title={title}
+        typingNames={typingNames}
+        inboxUnread={inboxUnread}
+        onBack={goBack}
+        onSearch={() => setSearchOpen((open) => !open)}
+      />
+      {searchOpen ? (
+        <ThreadSearch
+          threadId={threadId}
+          top={insets.top + HEADER_ROW + 8}
+          onClose={() => setSearchOpen(false)}
+          onPick={(id) => {
+            setSearchOpen(false);
+            if (items.some((it) => it.key === id)) jumpToMessage(id);
+            else {
+              seekId.current = id;
+              setSeekTick((n) => n + 1);
+              t.openAround(id);
+            }
+          }}
+        />
+      ) : null}
 
       <MessageActions
         target={actionTarget}
         memberId={t.memberId}
         canReply={canReply}
+        openedAt={openedAt}
         onClose={() => setActionTarget(null)}
         onReact={reactFromSheet}
         onAction={runAction}
+        onDelete={deleteHeld}
       />
+      {toast ? (
+        <View pointerEvents="none" style={styles.toastWrap}>
+          <View style={styles.toast}>
+            <Text style={styles.toastText}>{toast}</Text>
+          </View>
+        </View>
+      ) : null}
       <ImageViewer image={viewerImage} onClose={() => setViewerImage(null)} />
       <VideoViewer video={viewerVideo} onClose={() => setViewerVideo(null)} />
-    </KeyboardAvoidingView>
+    </View>
+  );
+}
+
+function JumpButton({ count, onPress }: { count: number; onPress: () => void }) {
+  const icon = <Ionicons name="chevron-down" size={18} color={colors.textPrimary} />;
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel="Scroll to latest">
+      {liquidGlass() ? (
+        <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive style={styles.fab}>
+          {icon}
+        </GlassView>
+      ) : (
+        <View style={[styles.fab, styles.fabSolid]}>{icon}</View>
+      )}
+      {count > 0 ? (
+        <View style={styles.fabBadge}>
+          <Text style={styles.fabBadgeText}>{count > 99 ? "99+" : count}</Text>
+        </View>
+      ) : null}
+    </Pressable>
   );
 }
 
@@ -486,16 +688,25 @@ const styles = StyleSheet.create({
   olderSpinner: { paddingVertical: space.md },
   highlight: { backgroundColor: "rgba(10, 132, 255, 0.14)" },
   failedText: { ...type.caption, color: colors.danger, alignSelf: "flex-end", marginRight: space.md, marginBottom: 4 },
+  composerDock: { position: "absolute", left: 0, right: 0, bottom: 0 },
+  fabDock: { position: "absolute", left: 0, right: 0, bottom: 0, alignItems: "center" },
+  dateFloat: { position: "absolute", left: 0, right: 0, alignItems: "center" },
+  dateBadge: {
+    backgroundColor: colors.dateChipBg,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+  },
   fab: {
-    position: "absolute",
-    right: space.md,
-    bottom: space.md,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: colors.surface,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
+    overflow: "hidden",
+  },
+  fabSolid: {
+    backgroundColor: colors.surface,
     shadowColor: "#000",
     shadowOpacity: 0.4,
     shadowRadius: 6,
@@ -515,4 +726,12 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   fabBadgeText: { color: colors.primaryText, fontSize: 11, fontWeight: "700" },
+  toastWrap: { position: "absolute", left: 0, right: 0, bottom: 120, alignItems: "center" },
+  toast: {
+    backgroundColor: colors.surfaceElevated,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
+  },
+  toastText: { ...type.footnote, color: colors.textPrimary },
 });

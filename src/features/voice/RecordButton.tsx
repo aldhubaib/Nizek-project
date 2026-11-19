@@ -74,7 +74,7 @@ export function RecordButton({
       accessibilityLabel="Hold to record a voice message"
     >
       <Animated.View style={[styles.button, recording && styles.buttonActive, { transform: [{ scale }] }]}>
-        <Ionicons name="mic" size={20} color={colors.white} />
+        <Ionicons name="mic-outline" size={26} color={recording ? colors.primaryStrong : colors.textPrimary} />
       </Animated.View>
     </View>
   );
@@ -121,20 +121,16 @@ export function RecordingStrip({ elapsedMs }: { elapsedMs: number }) {
 const styles = StyleSheet.create({
   hit: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   button: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.primary,
+    width: 40,
+    height: 40,
     alignItems: "center",
     justifyContent: "center",
   },
-  buttonActive: { backgroundColor: colors.primaryStrong },
+  buttonActive: {},
   strip: {
     flex: 1,
-    minHeight: 36,
-    borderRadius: 18,
-    backgroundColor: colors.inputBg,
-    paddingHorizontal: 14,
+    minHeight: 32,
+    paddingHorizontal: space.sm,
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,

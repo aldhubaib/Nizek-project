@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useRef, useState, type ElementRef } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { Message } from "@/lib/types";
@@ -7,19 +7,37 @@ import { formatBubbleTime } from "@/lib/format";
 import { splitMentions } from "@/lib/mentions";
 import { firstUrl, openPanel, openUrl, splitLinks, taskPath } from "@/lib/panel-links";
 import { colors, memberColor, radius, space, type } from "@/theme";
+import { Avatar } from "@/components/Avatar";
 import { Ticks } from "@/components/Ticks";
 import { AttachmentList, type MediaHandlers } from "./Attachments";
 import { LinkPreviewCard } from "./LinkPreviewCard";
 import { cardPreview, fmtTaskNumber, isVideoAttachment } from "./cards";
 import { isVoiceAttachment } from "@/features/voice/VoiceMessage";
+import type { HeldBubble, WindowFrame } from "./held-message";
+
+/**
+ * Vertical gap under a bubble that continues the same person.
+ * Edit this to open or close the space inside a run.
+ */
+export const SAME_SENDER_GAP = 4;
+/**
+ * Vertical gap under the last bubble of a run, before the next person.
+ * Edit this to open or close the space between people.
+ */
+export const NEXT_SENDER_GAP = 12;
+/** A bubble taller than this collapses behind "Read more", the way WhatsApp does. */
+const READ_MORE_LINES = 12;
+const READ_MORE_CHARS = 700;
 
 export type BubbleProps = MediaHandlers & {
   message: Message;
   outgoing: boolean;
   /** Show the sender's name (group rooms, first bubble of a run). */
   showAuthor: boolean;
-  /** First bubble of a run gets the little tail. */
+  /** Last bubble of a run gets the little tail, and the avatar in a group. */
   tail: boolean;
+  /** Group incoming rows keep an avatar column so every bubble in the run lines up. */
+  gutter?: boolean;
   replyTo: Message | null;
   receipt: ReceiptState | "pending" | "failed" | null;
   seenBy: string | null;
@@ -29,18 +47,21 @@ export type BubbleProps = MediaHandlers & {
    * Off inside that task's own chat, where it would only repeat the header.
    */
   showTaskRef?: boolean;
-  onLongPress: (m: Message) => void;
+  onLongPress: (held: HeldBubble) => void;
   onPressReply: (id: string) => void;
   onPressReaction: (m: Message, emoji: string) => void;
 };
 
 const MEDIA_WIDTH = 240;
+/** WhatsApp's in-thread face. Only the last bubble of a run draws it. */
+const AVATAR = 26;
 
 export const MessageBubble = memo(function MessageBubble({
   message: m,
   outgoing,
   showAuthor,
   tail,
+  gutter = false,
   replyTo,
   receipt,
   seenBy,
@@ -57,11 +78,45 @@ export const MessageBubble = memo(function MessageBubble({
   const authorTint = memberColor(m.authorId);
   const link = hasText ? firstUrl(m.body) : null;
   const task = showTaskRef ? m.task : null;
+  const rowRef = useRef<ElementRef<typeof View>>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const expanded = expandedId === m.id;
+  const clipped = expanded ? null : clipBody(m.body);
+  const hold = () => {
+    const node = rowRef.current;
+    const finish = (frame: WindowFrame) =>
+      onLongPress({
+        kind: "bubble",
+        message: m,
+        frame,
+        outgoing,
+        showAuthor,
+        tail,
+        gutter,
+        replyTo,
+        receipt,
+        seenBy,
+        showTaskRef,
+      });
+    if (!node) {
+      finish({ x: 16, y: 160, width: 280, height: 64 });
+      return;
+    }
+    node.measureInWindow((x, y, width, height) => finish({ x, y, width, height }));
+  };
 
   return (
-    <View style={[styles.row, outgoing ? styles.rowOut : styles.rowIn]}>
+    <View ref={rowRef} style={[styles.row, tail ? styles.rowEnd : styles.rowTight, outgoing ? styles.rowOut : styles.rowIn]}>
+      <View style={styles.cluster}>
+        {gutter ? (
+          <View style={styles.avatarSlot}>
+            {tail ? (
+              <Avatar name={m.authorName} uri={m.authorImageUrl} size={AVATAR} color={authorTint} />
+            ) : null}
+          </View>
+        ) : null}
       <Pressable
-        onLongPress={() => onLongPress(m)}
+        onLongPress={hold}
         delayLongPress={250}
         accessibilityRole="text"
         accessibilityLabel={`${outgoing ? "You" : m.authorName}: ${m.body}`}
@@ -71,6 +126,7 @@ export const MessageBubble = memo(function MessageBubble({
           pressed && (outgoing ? styles.bubbleOutPressed : styles.bubbleInPressed),
           tail && (outgoing ? styles.tailOut : styles.tailIn),
           imageOnly && styles.bubbleImageOnly,
+          gutter && styles.bubbleGutter,
         ]}
       >
         {tail ? <Tail outgoing={outgoing} /> : null}
@@ -121,8 +177,8 @@ export const MessageBubble = memo(function MessageBubble({
         ) : null}
 
         {hasText ? (
-          <Text style={styles.body} selectable>
-            {splitMentions(m.body, m.mentions).map((part, i) =>
+          <Text style={styles.body}>
+            {splitMentions(clipped ?? m.body, m.mentions).map((part, i) =>
               part.mention ? (
                 <Text key={i} style={styles.mention}>
                   {part.text}
@@ -132,9 +188,10 @@ export const MessageBubble = memo(function MessageBubble({
                   seg.url ? (
                     <Text
                       key={`${i}-${j}`}
+                      selectable={false}
                       style={styles.link}
                       onPress={() => void openUrl(seg.url!)}
-                      onLongPress={() => onLongPress(m)}
+                      onLongPress={hold}
                       accessibilityRole="link"
                     >
                       {seg.text}
@@ -145,9 +202,15 @@ export const MessageBubble = memo(function MessageBubble({
                 )
               ),
             )}
+            {clipped ? "…" : null}
             {/* Reserve room so the time never overlaps the last line. */}
             <Text>{metaSpacer(m, outgoing, receipt)}</Text>
           </Text>
+        ) : null}
+        {clipped ? (
+          <Pressable onPress={() => setExpandedId(m.id)} onLongPress={hold} hitSlop={6} accessibilityRole="button" accessibilityLabel="Read more">
+            <Text style={styles.readMore}>Read more</Text>
+          </Pressable>
         ) : null}
 
         {link ? (
@@ -159,14 +222,15 @@ export const MessageBubble = memo(function MessageBubble({
 
         <View style={[styles.meta, imageOnly && styles.metaOverlay]}>
           {m.important ? <Ionicons name="star" size={11} color={colors.bubbleMeta} /> : null}
-          {m.edited ? <Text style={styles.metaText}>Edited</Text> : null}
+          {m.edited ? <Text style={styles.metaText}>edited</Text> : null}
           <Text style={styles.metaText}>{formatBubbleTime(m.createdAt)}</Text>
           {outgoing && receipt ? <Ticks state={receipt} size={15} /> : null}
         </View>
       </Pressable>
+      </View>
 
       {m.reactions.length > 0 ? (
-        <View style={[styles.reactions, outgoing ? styles.reactionsOut : styles.reactionsIn]}>
+        <View style={[styles.reactions, outgoing ? styles.reactionsOut : styles.reactionsIn, gutter && styles.reactionsGutter]}>
           {m.reactions.map((r) => {
             const mine = r.memberIds.includes(memberId);
             return (
@@ -190,17 +254,17 @@ export const MessageBubble = memo(function MessageBubble({
   );
 });
 
+function clipBody(body: string): string | null {
+  const lines = body.split("\n");
+  if (lines.length > READ_MORE_LINES) return lines.slice(0, READ_MORE_LINES).join("\n").replace(/\s+$/, "");
+  if (body.length <= READ_MORE_CHARS) return null;
+  const cut = body.slice(0, READ_MORE_CHARS);
+  const space = cut.lastIndexOf(" ");
+  return (space > READ_MORE_CHARS * 0.6 ? cut.slice(0, space) : cut).replace(/\s+$/, "");
+}
+
 function Tail({ outgoing }: { outgoing: boolean }) {
-  return (
-    <View
-      style={[
-        styles.tail,
-        outgoing
-          ? { right: -6, borderLeftColor: colors.bubbleOut, borderLeftWidth: 8, borderBottomColor: "transparent" }
-          : { left: -6, borderRightColor: colors.bubbleIn, borderRightWidth: 8, borderBottomColor: "transparent" },
-      ]}
-    />
-  );
+  return <View style={[styles.tail, outgoing ? styles.tailPointOut : styles.tailPointIn]} />;
 }
 
 export function previewOf(m: Message): string {
@@ -231,31 +295,49 @@ function metaSpacer(m: Message, outgoing: boolean, receipt: BubbleProps["receipt
 const MAX_WIDTH = "82%";
 
 const styles = StyleSheet.create({
-  row: { paddingHorizontal: space.sm, marginVertical: 1 },
+  // Tight inside a run. The last bubble (the one with the tail) opens a gap
+  // before the next person's messages, the way WhatsApp stacks a conversation.
+  row: { paddingHorizontal: space.sm },
+  rowTight: { marginBottom: SAME_SENDER_GAP },
+  rowEnd: { marginBottom: NEXT_SENDER_GAP },
   rowIn: { alignItems: "flex-start" },
   rowOut: { alignItems: "flex-end" },
+  cluster: { flexDirection: "row", alignItems: "flex-end", maxWidth: "100%" },
+  avatarSlot: { width: AVATAR, marginRight: 6 },
   bubble: {
     maxWidth: MAX_WIDTH,
     minWidth: 84,
     borderRadius: radius.bubble,
     paddingHorizontal: 9,
-    paddingTop: 6,
-    paddingBottom: 6,
+    paddingTop: 4,
+    paddingBottom: 4,
     gap: 4,
   },
+  bubbleGutter: { maxWidth: "78%" },
   bubbleIn: { backgroundColor: colors.bubbleIn },
   bubbleOut: { backgroundColor: colors.bubbleOut },
   bubbleInPressed: { backgroundColor: colors.bubbleInPressed },
   bubbleOutPressed: { backgroundColor: colors.bubbleOutPressed },
   bubbleImageOnly: { padding: 3, paddingBottom: 3 },
-  tailIn: { borderTopLeftRadius: 2 },
-  tailOut: { borderTopRightRadius: 2 },
+  tailIn: { borderBottomLeftRadius: 4 },
+  tailOut: { borderBottomRightRadius: 4 },
   tail: {
     position: "absolute",
-    top: 0,
+    bottom: 0,
     width: 0,
     height: 0,
-    borderBottomWidth: 10,
+    borderTopWidth: 6,
+    borderTopColor: "transparent",
+  },
+  tailPointIn: {
+    left: -5,
+    borderRightWidth: 6,
+    borderRightColor: colors.bubbleIn,
+  },
+  tailPointOut: {
+    right: -5,
+    borderLeftWidth: 6,
+    borderLeftColor: colors.bubbleOut,
   },
   author: { ...type.footnote, fontWeight: "600", marginBottom: 1 },
   quote: {
@@ -270,6 +352,7 @@ const styles = StyleSheet.create({
   quoteAuthor: { ...type.footnote, fontWeight: "600" },
   quoteBody: { ...type.footnote, color: colors.textSecondary, marginTop: 1 },
   body: { ...type.bubble, color: colors.textPrimary },
+  readMore: { ...type.footnote, color: colors.primaryStrong, fontWeight: "600", marginTop: 2 },
   mention: { color: colors.mention, fontWeight: "500" },
   link: { color: colors.link, textDecorationLine: "underline" },
   previewWrap: { marginBottom: 14 },
@@ -303,6 +386,7 @@ const styles = StyleSheet.create({
   metaText: { ...type.caption, color: colors.bubbleMeta },
   reactions: { flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: -6, marginBottom: 2 },
   reactionsIn: { marginLeft: 6 },
+  reactionsGutter: { marginLeft: AVATAR + 6 },
   reactionsOut: { marginRight: 6 },
   reactionChip: {
     flexDirection: "row",

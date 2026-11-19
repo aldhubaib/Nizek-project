@@ -106,8 +106,11 @@ export const api = {
       method: "PATCH",
       body: { body },
     }),
-  deleteMessage: (messageId: string) =>
-    request<{ ok: true }>(`/api/mobile/messages/${enc(messageId)}`, { method: "DELETE" }),
+  deleteMessage: (messageId: string, scope: "me" | "everyone") =>
+    request<{ ok: true }>(`/api/mobile/messages/${enc(messageId)}`, {
+      method: "DELETE",
+      body: { scope },
+    }),
   react: (messageId: string, emoji: string) =>
     request<{ messageId: string; reactions: ReactionSummary[] }>(
       `/api/mobile/messages/${enc(messageId)}/reactions`,
@@ -126,8 +129,10 @@ export const api = {
     q: string,
     cursor: { before: string; beforeId: string } | { fileBefore: string; fileBeforeId: string } | null,
     signal?: AbortSignal,
+    threadId?: string,
   ) => {
     const params = new URLSearchParams({ q });
+    if (threadId) params.set("thread", threadId);
     if (cursor && "before" in cursor) {
       params.set("before", cursor.before);
       params.set("beforeId", cursor.beforeId);

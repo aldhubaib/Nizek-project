@@ -9,6 +9,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ClientChip } from "@/components/ClientChip";
 import { api } from "@/lib/api";
 import { formatBubbleTime } from "@/lib/format";
 import type { InboxThread, Message } from "@/lib/types";
@@ -66,9 +67,12 @@ export function ChatPeek({
           style={[styles.card, { marginTop: insets.top + space.xxl, marginBottom: insets.bottom + space.xxl }]}
           onPress={() => {}}
         >
-          <Text style={styles.title} numberOfLines={1}>
-            {thread.name}
-          </Text>
+          <View style={styles.titleRow}>
+            <Text style={styles.title} numberOfLines={1}>
+              {thread.name}
+            </Text>
+            {thread.kind === "client" ? <ClientChip /> : null}
+          </View>
           {error ? (
             <Text style={styles.empty}>{error}</Text>
           ) : messages == null ? (
@@ -116,12 +120,14 @@ const styles = StyleSheet.create({
     paddingTop: space.lg,
     paddingBottom: space.md,
   },
-  title: {
-    ...type.title,
-    color: colors.textPrimary,
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
     paddingHorizontal: space.lg,
     marginBottom: space.md,
   },
+  title: { ...type.title, color: colors.textPrimary, flexShrink: 1 },
   loading: { marginVertical: space.xxl },
   empty: { ...type.subhead, color: colors.textSecondary, paddingHorizontal: space.lg, paddingBottom: space.lg },
   scroll: { flexGrow: 0 },

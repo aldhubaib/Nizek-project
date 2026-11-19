@@ -1,27 +1,31 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Alert,
   Keyboard,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
+  useWindowDimensions,
+  type TextInputContentSizeChangeEvent,
   type TextInputInstance,
   type TextInputSelectionChangeEvent,
 } from "react-native";
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import { useKeyboardHandler } from "react-native-keyboard-controller";
+import { GlassView } from "expo-glass-effect";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import * as Haptics from "expo-haptics";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Message, ThreadMeta } from "@/lib/types";
 import { filterMentionables, mentionQueryAt, type Mentionable } from "@/lib/mentions";
 import { formatBytes } from "@/lib/format";
 import { colors, memberColor, radius, space, type } from "@/theme";
+import { liquidGlass } from "@/components/liquid-glass";
 import { IconButton } from "@/components/IconButton";
 import { Sheet, SheetItem } from "@/components/Sheet";
 import { Avatar } from "@/components/Avatar";
@@ -32,6 +36,29 @@ import { RecordButton, RecordingStrip } from "@/features/voice/RecordButton";
 
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_FILES = 6;
+/** Body line height. Eight lines, then the field scrolls inside itself. */
+const LINE_HEIGHT = 22;
+/** Eight wrapped lines, including the padding above and below the text. */
+const INPUT_MAX = LINE_HEIGHT * 8 + 10;
+/**
+ * One-line capsule height. ChatGPT's bar is about 52pt tall and 16pt in from
+ * the screen; ours was about 44pt tall with the buttons sitting on the rim.
+ */
+const PILL_HEIGHT = 48;
+/**
+ * Distance from the capsule edge to the + and the mic.
+ * Edit this number to move them in or out.
+ */
+const SIDE_INSET = 14;
+/** Hit size of the + and the mic, so the text starts clear of both. */
+const BUTTON = 40;
+/**
+ * How far the empty capsule sits in from the screen while the keyboard is down.
+ * Higher = narrower. Edit this to change the resting width.
+ */
+const REST_INSET = 36;
+/** Inset once the keyboard is up or the text has wrapped. */
+const OPEN_INSET = 16;
 
 export type ComposerMode =
   | { kind: "new"; replyTo: Message | null }
@@ -47,26 +74,7 @@ type Props = {
   onTyping: () => void;
 };
 
-/** True while the keyboard is up, so the bar can sit flush on it. */
-function useKeyboardVisible(): boolean {
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    const showEvent = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
-    const hideEvent = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
-    const s = Keyboard.addListener(showEvent, () => setVisible(true));
-    const h = Keyboard.addListener(hideEvent, () => setVisible(false));
-    return () => {
-      s.remove();
-      h.remove();
-    };
-  }, []);
-  return visible;
-}
-
 export function Composer({ meta, mode, memberId, onCancelMode, onSend, onSaveEdit, onTyping }: Props) {
-  const insets = useSafeAreaInsets();
-  const keyboardUp = useKeyboardVisible();
-  const bottomPad = keyboardUp ? space.sm : Math.max(insets.bottom, space.sm);
   const inputRef = useRef<TextInputInstance>(null);
   const [text, setText] = useState("");
   const [picked, setPicked] = useState<Mentionable[]>([]);
@@ -74,6 +82,11 @@ export function Composer({ meta, mode, memberId, onCancelMode, onSend, onSaveEdi
   const [caret, setCaret] = useState(0);
   const [attachOpen, setAttachOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [inputHeight, setInputHeight] = useState(LINE_HEIGHT);
+  const [lineWidth, setLineWidth] = useState(140);
+  const { width: screenW } = useWindowDimensions();
+  const textRef = useRef("");
+  const [oneLine, setOneLine] = useState(LINE_HEIGHT + 16);
 
   // Entering edit mode loads the message text; leaving it clears the box.
   // (Derived during render — the documented way to reset state on a prop change.)
@@ -126,8 +139,27 @@ export function Composer({ meta, mode, memberId, onCancelMode, onSend, onSaveEdi
   };
 
   const onChangeText = (v: string) => {
+    textRef.current = v;
+    if (!v) setInputHeight(oneLine);
     setText(v);
     if (v.trim()) onTyping();
+  };
+
+  const onContentSizeChange = (e: TextInputContentSizeChangeEvent) => {
+    const next = Math.ceil(e.nativeEvent.contentSize.height);
+    const len = textRef.current.length;
+    if (len === 0) setOneLine((prev) => (prev === next ? prev : next));
+    if (!textRef.current.includes("\n") && next <= oneLine + 12) {
+      const w = Math.ceil(e.nativeEvent.contentSize.width);
+      setLineWidth((prev) => (prev === w ? prev : w));
+    }
+    setInputHeight((prev) => {
+      // Once the frame is capped, iOS reports that frame height back. A real
+      // shrink falls by about a line, so it still gets through.
+      const frameEcho = len > 0 && prev > INPUT_MAX && next <= INPUT_MAX && next >= INPUT_MAX - LINE_HEIGHT;
+      if (frameEcho) return prev;
+      return prev === next ? prev : next;
+    });
   };
 
   // ── Files ──────────────────────────────────────────────────────────────────
@@ -230,6 +262,44 @@ export function Composer({ meta, mode, memberId, onCancelMode, onSend, onSaveEdi
     return startRecording();
   }, [startRecording]);
   const showMic = mode.kind === "new" && text.trim().length === 0 && files.length === 0;
+  const trail = useSharedValue(showMic ? 0 : 1);
+  useEffect(() => {
+    trail.value = withTiming(showMic ? 0 : 1, { duration: 180 });
+  }, [showMic, trail]);
+  const micStyle = useAnimatedStyle(() => ({
+    opacity: 1 - trail.value,
+    transform: [{ scale: 0.82 + (1 - trail.value) * 0.18 }],
+  }));
+  const sendStyle = useAnimatedStyle(() => ({
+    opacity: trail.value,
+    transform: [{ scale: 0.82 + trail.value * 0.18 }],
+  }));
+  // One line stays a pill. The second row appears only once the text wraps.
+  const wrapped = !voice.recording && text.length > 0 && (text.includes("\n") || inputHeight > oneLine + 12);
+  // The resting width follows the keyboard frame, so the capsule widens with
+  // the keyboard instead of snapping open the moment the field focuses.
+  const keyboardProgress = useSharedValue(0);
+  useKeyboardHandler(
+    {
+      onMove: (e) => {
+        "worklet";
+        keyboardProgress.value = e.progress;
+      },
+      onInteractive: (e) => {
+        "worklet";
+        keyboardProgress.value = e.progress;
+      },
+      onEnd: (e) => {
+        "worklet";
+        keyboardProgress.value = e.progress;
+      },
+    },
+    [],
+  );
+  const frameStyle = useAnimatedStyle(() => {
+    const inset = wrapped ? OPEN_INSET : REST_INSET + (OPEN_INSET - REST_INSET) * keyboardProgress.value;
+    return { paddingHorizontal: inset };
+  }, [wrapped]);
 
   // ── Send / save ────────────────────────────────────────────────────────────
   const canSend = text.trim().length > 0 || files.length > 0;
@@ -271,7 +341,7 @@ export function Composer({ meta, mode, memberId, onCancelMode, onSend, onSaveEdi
 
   if (blocked) {
     return (
-      <View style={[styles.blocked, { paddingBottom: bottomPad }]}>
+      <View style={styles.blocked}>
         <Ionicons name={blocked.icon} size={16} color={colors.textSecondary} />
         <Text style={styles.blockedText}>{blocked.text}</Text>
       </View>
@@ -279,9 +349,101 @@ export function Composer({ meta, mode, memberId, onCancelMode, onSend, onSaveEdi
   }
 
   const replyTo = mode.kind === "new" ? mode.replyTo : null;
+  const fieldHeight = Math.min(Math.max(inputHeight, LINE_HEIGHT), INPUT_MAX);
+  const scrolling = inputHeight > INPUT_MAX;
+
+  const leading = voice.recording ? (
+    <IconButton name="trash-outline" size={22} color={colors.danger} label="Cancel recording" onPress={cancelVoice} style={styles.side} />
+  ) : mode.kind === "new" ? (
+    <IconButton name="add" size={26} color={colors.textPrimary} label="Attach" onPress={() => setAttachOpen(true)} style={styles.side} />
+  ) : (
+    <IconButton name="close" size={22} color={colors.textPrimary} label="Cancel edit" onPress={cancel} style={styles.side} />
+  );
+
+  const field = voice.recording ? (
+    <View style={styles.inputRow}>
+      <RecordingStrip elapsedMs={voice.elapsedMs} />
+    </View>
+  ) : (
+    <TextInput
+      ref={inputRef}
+      value={text}
+      onChangeText={onChangeText}
+      onSelectionChange={onSelectionChange}
+      onContentSizeChange={onContentSizeChange}
+      placeholder="Message"
+      placeholderTextColor={colors.placeholder}
+      style={[styles.input, wrapped ? [styles.inputGrown, { height: fieldHeight }] : styles.inputRow]}
+      multiline
+      scrollEnabled={scrolling}
+      keyboardAppearance="dark"
+      selectionColor={colors.primary}
+      editable={!saving}
+      accessibilityLabel="Message"
+    />
+  );
+
+  const trailing = (
+    <View style={styles.trail}>
+      <Animated.View style={[styles.trailLayer, micStyle]} pointerEvents={showMic ? "auto" : "none"}>
+        <RecordButton recording={voice.recording} onStart={startVoice} onFinish={onFinishVoice} onCancel={cancelVoice} />
+      </Animated.View>
+      <Animated.View style={[styles.trailLayer, sendStyle]} pointerEvents={showMic ? "none" : "auto"}>
+        <IconButton
+          name={mode.kind === "edit" ? "checkmark" : "arrow-up"}
+          size={20}
+          filled
+          disabled={!canSend || saving}
+          label={mode.kind === "edit" ? "Save" : "Send"}
+          onPress={() => void submit()}
+        />
+      </Animated.View>
+    </View>
+  );
+
+  if (mode.kind === "edit") {
+    const editMax = Math.max(120, screenW - 120);
+    const hug = Math.min(editMax, Math.max(lineWidth + 28, 88));
+    return (
+      <Animated.View style={frameStyle} pointerEvents="box-none">
+        <View style={styles.editRow}>
+          <Pressable onPress={cancel} accessibilityRole="button" accessibilityLabel="Cancel edit" style={styles.editSide}>
+            <Ionicons name="close" size={20} color={colors.textPrimary} />
+          </Pressable>
+          <View style={[styles.editBubble, wrapped ? styles.editBubbleTall : { width: hug }]}>
+            <TextInput
+              ref={inputRef}
+              value={text}
+              onChangeText={onChangeText}
+              onSelectionChange={onSelectionChange}
+              onContentSizeChange={onContentSizeChange}
+              placeholder="Message"
+              placeholderTextColor={colors.placeholder}
+              style={[styles.editInput, wrapped && { height: fieldHeight }]}
+              multiline
+              scrollEnabled={scrolling}
+              keyboardAppearance="dark"
+              selectionColor={colors.primary}
+              editable={!saving}
+              accessibilityLabel="Edit message"
+            />
+          </View>
+          <Pressable
+            onPress={() => void submit()}
+            disabled={!canSend || saving}
+            accessibilityRole="button"
+            accessibilityLabel="Save edit"
+            style={[styles.editCheck, (!canSend || saving) && styles.editCheckOff]}
+          >
+            <Ionicons name="checkmark" size={20} color={colors.white} />
+          </Pressable>
+        </View>
+      </Animated.View>
+    );
+  }
 
   return (
-    <View style={[styles.wrap, { paddingBottom: bottomPad }]}>
+    <Animated.View style={frameStyle} pointerEvents="box-none">
       {suggestions.length > 0 ? (
         <ScrollView
           horizontal
@@ -306,19 +468,9 @@ export function Composer({ meta, mode, memberId, onCancelMode, onSend, onSaveEdi
         </ScrollView>
       ) : null}
 
-      {mode.kind === "edit" ? (
+      {replyTo ? (
         <ContextStrip
-          icon="pencil"
-          tint={colors.primary}
-          title="Edit message"
-          body={mode.message.body}
-          onClose={cancel}
-        />
-      ) : replyTo ? (
-        <ContextStrip
-          icon="arrow-undo"
-          tint={memberColor(replyTo.authorId)}
-          title={replyTo.authorId === memberId ? "You" : replyTo.authorName}
+          title={`Reply to ${replyTo.authorId === memberId ? "You" : replyTo.authorName}`}
           body={previewOf(replyTo)}
           thumb={replyTo.attachments.find((a) => a.isImage)?.url ?? null}
           onClose={onCancelMode}
@@ -354,72 +506,42 @@ export function Composer({ meta, mode, memberId, onCancelMode, onSend, onSaveEdi
         </ScrollView>
       ) : null}
 
-      <View style={styles.bar}>
-        {voice.recording ? (
-          <IconButton name="trash-outline" size={24} color={colors.danger} label="Cancel recording" onPress={cancelVoice} />
-        ) : mode.kind === "new" ? (
-          <IconButton name="add" size={28} color={colors.textSecondary} label="Attach" onPress={() => setAttachOpen(true)} />
-        ) : (
-          <IconButton name="close" size={26} color={colors.textSecondary} label="Cancel edit" onPress={cancel} />
-        )}
-        {voice.recording ? (
-          <RecordingStrip elapsedMs={voice.elapsedMs} />
-        ) : (
-          <View style={styles.inputWrap}>
-            <TextInput
-              ref={inputRef}
-              value={text}
-              onChangeText={onChangeText}
-              onSelectionChange={onSelectionChange}
-              placeholder={meta.replyOnly ? "Reply…" : "Message"}
-              placeholderTextColor={colors.placeholder}
-              style={styles.input}
-              multiline
-              keyboardAppearance="dark"
-              selectionColor={colors.primary}
-              editable={!saving}
-              accessibilityLabel="Message"
-            />
-          </View>
-        )}
-        {showMic ? (
-          <RecordButton
-            recording={voice.recording}
-            onStart={startVoice}
-            onFinish={onFinishVoice}
-            onCancel={cancelVoice}
-          />
-        ) : (
-          <IconButton
-            name={mode.kind === "edit" ? "checkmark" : "send"}
-            size={20}
-            filled
-            disabled={!canSend || saving}
-            label={mode.kind === "edit" ? "Save" : "Send"}
-            onPress={() => void submit()}
-          />
-        )}
-      </View>
+      <ComposerShell grown={wrapped}>
+        {field}
+        <View style={[styles.toolbar, wrapped ? styles.toolbarGrown : styles.toolbarRest]} pointerEvents="box-none">
+          {leading}
+          <View style={styles.toolbarGap} />
+          {trailing}
+        </View>
+      </ComposerShell>
 
       <Sheet visible={attachOpen} onClose={() => setAttachOpen(false)}>
         <SheetItem icon="images-outline" label="Photo library" onPress={() => void pickPhotos(false)} />
         <SheetItem icon="camera-outline" label="Camera" onPress={() => void pickPhotos(true)} />
         <SheetItem icon="document-outline" label="Document" onPress={() => void pickDocuments()} />
       </Sheet>
-    </View>
+    </Animated.View>
   );
 }
 
+function ComposerShell({ children, grown }: { children: ReactNode; grown: boolean }) {
+  const shape = [styles.pill, grown && styles.pillGrown];
+  if (liquidGlass()) {
+    return (
+      <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive style={shape}>
+        {children}
+      </GlassView>
+    );
+  }
+  return <View style={[shape, styles.pillSolid]}>{children}</View>;
+}
+
 function ContextStrip({
-  icon,
-  tint,
   title,
   body,
   thumb,
   onClose,
 }: {
-  icon: keyof typeof Ionicons.glyphMap;
-  tint: string;
   title: string;
   body: string;
   thumb?: string | null;
@@ -427,10 +549,9 @@ function ContextStrip({
 }) {
   return (
     <View style={styles.strip}>
-      <View style={[styles.stripBar, { backgroundColor: tint }]} />
-      <Ionicons name={icon} size={16} color={tint} />
-      <View style={{ flex: 1 }}>
-        <Text style={[styles.stripTitle, { color: tint }]} numberOfLines={1}>
+      <View style={styles.stripBar} />
+      <View style={styles.stripText}>
+        <Text style={styles.stripTitle} numberOfLines={1}>
           {title}
         </Text>
         <Text style={styles.stripBody} numberOfLines={1}>
@@ -439,7 +560,7 @@ function ContextStrip({
       </View>
       {thumb ? <Image source={{ uri: thumb }} style={styles.stripThumb} contentFit="cover" /> : null}
       <Pressable onPress={onClose} hitSlop={10} accessibilityLabel="Cancel">
-        <Ionicons name="close" size={20} color={colors.textSecondary} />
+        <Ionicons name="close" size={18} color={colors.textSecondary} />
       </Pressable>
     </View>
   );
@@ -462,23 +583,48 @@ function blockedReason(meta: ThreadMeta): { icon: keyof typeof Ionicons.glyphMap
 }
 
 const styles = StyleSheet.create({
-  wrap: { backgroundColor: colors.composerBg, paddingTop: 6 },
-  bar: { flexDirection: "row", alignItems: "flex-end", paddingHorizontal: space.sm, gap: 6 },
-  inputWrap: {
-    flex: 1,
-    minHeight: 36,
-    maxHeight: 140,
-    borderRadius: 18,
-    backgroundColor: colors.inputBg,
-    paddingHorizontal: 14,
-    justifyContent: "center",
+  pill: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: PILL_HEIGHT,
+    borderRadius: radius.pill,
+    overflow: "hidden",
   },
+  pillGrown: {
+    flexDirection: "column",
+    alignItems: "stretch",
+    borderRadius: 26,
+    paddingTop: 4,
+    paddingBottom: 4,
+  },
+  pillSolid: { backgroundColor: colors.inputBg },
+  side: { width: BUTTON, height: BUTTON },
+  trail: { width: BUTTON, height: BUTTON },
+  trailLayer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
+  toolbar: { flexDirection: "row", alignItems: "center" },
+  // Absolute children ignore the capsule's padding, so the inset lives here.
+  toolbarRest: { position: "absolute", left: SIDE_INSET, right: SIDE_INSET, top: 0, bottom: 0 },
+  toolbarGrown: { alignSelf: "stretch", paddingHorizontal: SIDE_INSET },
+  toolbarGap: { flex: 1 },
   input: {
     ...type.body,
     color: colors.textPrimary,
-    paddingTop: 7,
-    paddingBottom: 7,
-    maxHeight: 140,
+    textAlignVertical: "center",
+  },
+  inputRow: {
+    flex: 1,
+    paddingTop: 0,
+    paddingBottom: 0,
+    paddingLeft: SIDE_INSET + BUTTON + 8,
+    paddingRight: SIDE_INSET + BUTTON + 8,
+  },
+  inputGrown: {
+    alignSelf: "stretch",
+    width: "100%",
+    paddingHorizontal: 8,
+    paddingTop: 8,
+    paddingBottom: 2,
+    textAlignVertical: "top",
   },
   blocked: {
     backgroundColor: colors.composerBg,
@@ -508,18 +654,54 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
-    marginHorizontal: space.sm,
-    marginBottom: 6,
+    marginBottom: space.sm,
+    paddingLeft: 10,
     paddingRight: space.sm,
-    paddingVertical: 6,
-    borderRadius: radius.sm,
-    backgroundColor: colors.inputBg,
+    paddingVertical: space.sm,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surfaceElevated,
     overflow: "hidden",
   },
-  stripBar: { width: 4, alignSelf: "stretch" },
-  stripTitle: { ...type.footnote, fontWeight: "600" },
-  stripBody: { ...type.footnote, color: colors.textSecondary, marginTop: 1 },
+  stripBar: { width: 3, alignSelf: "stretch", borderRadius: 2, backgroundColor: colors.primary },
+  stripText: { flex: 1, gap: 2 },
+  stripTitle: { ...type.footnote, fontWeight: "600", color: colors.primary },
+  stripBody: { ...type.footnote, color: colors.textPrimary },
   stripThumb: { width: 36, height: 36, borderRadius: radius.sm },
+  editRow: { flexDirection: "row", alignItems: "flex-end", justifyContent: "flex-end", gap: space.sm },
+  editSide: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.inputBg,
+    marginBottom: 2,
+  },
+  editCheck: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.primary,
+    marginBottom: 2,
+  },
+  editCheckOff: { opacity: 0.4 },
+  editBubble: {
+    backgroundColor: colors.inputBg,
+    borderRadius: 18,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    maxWidth: "78%",
+  },
+  editBubbleTall: { flex: 1, maxWidth: "78%" },
+  editInput: {
+    ...type.body,
+    color: colors.textPrimary,
+    padding: 0,
+    margin: 0,
+    maxHeight: INPUT_MAX,
+  },
   files: { paddingHorizontal: space.sm, gap: space.sm, paddingBottom: space.sm },
   fileChip: {
     flexDirection: "row",

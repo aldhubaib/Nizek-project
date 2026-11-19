@@ -155,6 +155,11 @@ export function useThread(threadId: string, focusMessageId?: string) {
     load();
   }, [load]);
 
+  /** Open the page of this chat that contains a search hit. */
+  const openAround = useCallback((messageId: string) => {
+    load(messageId);
+  }, [load]);
+
   // Marks this chat as "on screen" locally (inbox unread logic, foreground
   // banner policy) and on the server (push suppression for this phone).
   useActiveThreadHeartbeat(threadId);
@@ -402,11 +407,11 @@ export function useThread(threadId: string, focusMessageId?: string) {
     }
   }, []);
 
-  const remove = useCallback(async (messageId: string) => {
+  const remove = useCallback(async (messageId: string, scope: "me" | "everyone") => {
     const before = messagesRef.current;
     setMessages((prev) => prev.filter((m) => m.id !== messageId));
     try {
-      await api.deleteMessage(messageId);
+      await api.deleteMessage(messageId, scope);
     } catch (e) {
       setMessages(before);
       throw e;
@@ -476,6 +481,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
     memberId,
     reload,
     jumpToLatest,
+    openAround,
     loadOlder,
     send,
     retry,

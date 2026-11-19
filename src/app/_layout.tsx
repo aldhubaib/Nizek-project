@@ -3,6 +3,7 @@ import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { KeyboardProvider } from "react-native-keyboard-controller";
 import { colors } from "@/theme";
 
 export { ErrorBoundary } from "expo-router";
@@ -27,6 +28,7 @@ export default function RootLayout() {
 
   return (
     <SafeAreaProvider>
+      <KeyboardProvider preload={false}>
       <QueryClientProvider client={queryClient}>
         <StatusBar style="light" />
         <Stack
@@ -39,6 +41,7 @@ export default function RootLayout() {
           <Stack.Screen name="sign-in" options={{ animation: "fade" }} />
         </Stack>
       </QueryClientProvider>
+      </KeyboardProvider>
     </SafeAreaProvider>
   );
 }

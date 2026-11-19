@@ -97,7 +97,7 @@ export default function ChatsScreen() {
         renderItem={({ item }) => (
           <ChatRow
             thread={item}
-            typing={typing.has(item.id)}
+            typingLabel={typing[item.id] ?? null}
             swiped={swipedId === item.id}
             onSwipe={(openSwipe) => setSwipedId(openSwipe ? item.id : null)}
             onPress={open}

@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useRef, type ElementRef } from "react";
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { Message } from "@/lib/types";
@@ -8,6 +8,7 @@ import { colors, memberColor, radius, space, type } from "@/theme";
 import { Avatar } from "@/components/Avatar";
 import { AttachmentList, type MediaHandlers } from "./Attachments";
 import type { Card } from "./cards";
+import type { HeldCard, WindowFrame } from "./held-message";
 
 export { cardFor, isCardMessage } from "./cards";
 
@@ -19,7 +20,7 @@ type Props = MediaHandlers & {
   card: Card;
   memberId: string;
   /** Star / reactions / reply live in the same long-press menu as bubbles. */
-  onLongPress: (m: Message) => void;
+  onLongPress: (held: HeldCard) => void;
   onPressReaction: (m: Message, emoji: string) => void;
 };
 
@@ -41,15 +42,25 @@ export const SystemCard = memo(function SystemCard({
 }: Props) {
   const open = card.path ? () => void openPanel(card.path!) : undefined;
   const { width: screenWidth } = useWindowDimensions();
+  const wrapRef = useRef<ElementRef<typeof View>>(null);
+  const hold = () => {
+    const node = wrapRef.current;
+    const finish = (frame: WindowFrame) => onLongPress({ kind: "card", message: m, frame, card });
+    if (!node) {
+      finish({ x: 16, y: 160, width: screenWidth - 32, height: 160 });
+      return;
+    }
+    node.measureInWindow((x, y, width, height) => finish({ x, y, width, height }));
+  };
   // Media inside the card fills its inner width (card = screen minus margins,
   // capped; minus padding and the 3 pt accent border).
   const innerWidth = Math.min(CARD_MAX, screenWidth - space.lg * 2) - CARD_PAD * 2 - 3;
 
   return (
-    <View style={styles.wrap}>
+    <View ref={wrapRef} style={styles.wrap}>
       <Pressable
         onPress={open}
-        onLongPress={() => onLongPress(m)}
+        onLongPress={hold}
         delayLongPress={250}
         accessibilityRole={open ? "button" : "text"}
         accessibilityLabel={`${card.category}: ${card.title}`}

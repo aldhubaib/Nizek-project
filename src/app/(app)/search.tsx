@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GlassView } from "expo-glass-effect";
 import { Ionicons } from "@expo/vector-icons";
 import { Avatar } from "@/components/Avatar";
+import { ClientChip } from "@/components/ClientChip";
 import { liquidGlass } from "@/components/liquid-glass";
 import { SearchField } from "@/components/SearchField";
 import { api } from "@/lib/api";
@@ -201,11 +202,15 @@ export default function SearchScreen() {
                       name={thread.name}
                       color={thread.avatar}
                       size={44}
+                      mark={thread.kind === "client" ? "people" : null}
                     />
                     <View style={styles.rowBody}>
-                      <Text style={styles.rowTitle} numberOfLines={1}>
-                        {thread.name}
-                      </Text>
+                      <View style={styles.identity}>
+                        <Text style={[styles.rowTitle, styles.identityName]} numberOfLines={1}>
+                          {thread.name}
+                        </Text>
+                        {thread.kind === "client" ? <ClientChip /> : null}
+                      </View>
                       <Text style={styles.rowSub} numberOfLines={1}>
                         {thread.subtitle}
                       </Text>
@@ -386,11 +391,15 @@ function Recents({
             name={thread.name}
             color={thread.avatar}
             size={avatarSize.row}
+            mark={thread.kind === "client" ? "people" : null}
           />
           <View style={styles.rowBody}>
-            <Text style={styles.rowTitle} numberOfLines={1}>
-              {thread.name}
-            </Text>
+            <View style={styles.identity}>
+              <Text style={[styles.rowTitle, styles.identityName]} numberOfLines={1}>
+                {thread.name}
+              </Text>
+              {thread.kind === "client" ? <ClientChip /> : null}
+            </View>
             {thread.subtitle ? (
               <Text style={styles.rowSub} numberOfLines={1}>
                 {thread.subtitle}
@@ -463,6 +472,8 @@ const styles = StyleSheet.create({
   pressed: { backgroundColor: colors.surfaceElevated },
   rowBody: { flex: 1, gap: 2 },
   rowTitle: { ...type.rowTitle, color: colors.textPrimary },
+  identity: { flexDirection: "row", alignItems: "center", gap: space.xs },
+  identityName: { flexShrink: 1 },
   rowSub: { ...type.footnote, color: colors.textSecondary },
   hitTop: { flexDirection: "row", alignItems: "center", gap: space.sm },
   time: { ...type.footnote, color: colors.textSecondary },

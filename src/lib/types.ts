@@ -283,8 +283,16 @@ export type AttachmentInput = {
   mimeType?: string | null;
 };
 
-/** Reactions the server accepts (same allow-list as the panel). */
-export const REACTION_EMOJIS = ["👍", "❤️", "😂", "🎉", "✅", "👀"] as const;
+/** Reactions the server accepts. Keep in sync with ALLOWED_EMOJIS on the panel. */
+export const REACTION_EMOJIS = [
+  "👍", "❤️", "😂", "😮", "😢", "🙏",
+  "🔥", "🎉", "👏", "✅", "👀", "💯",
+  "😍", "🤔", "😭", "🤣", "🙌", "👎",
+  "💪", "✨", "🤝", "😴", "🤯", "🥳",
+] as const;
+
+/** Own messages newer than this can be removed for the whole chat. Matches the panel. */
+export const DELETE_FOR_EVERYONE_MS = 48 * 60 * 60 * 1000;
 
 /** Centrifugo payloads on a thread channel. */
 export type ThreadEvent =
@@ -293,7 +301,7 @@ export type ThreadEvent =
   | { type: "message.deleted"; messageId: string }
   | { type: "reaction.updated"; messageId: string; reactions: ReactionSummary[] }
   | { type: "thread.read"; memberId: string; lastReadAt: string }
-  | { type: "typing"; memberId: string; channel: string };
+  | { type: "typing"; memberId: string; name?: string; channel: string };
 
 /** Centrifugo payloads on the user's own channel. */
 export type UserEvent =
@@ -309,4 +317,4 @@ export type UserEvent =
   | { type: "notification.new"; [k: string]: unknown }
   | { type: "notification.read"; inboxUnread?: number; linkUrls?: string[]; tags?: string[] }
   | { type: "notification.read-all"; inboxUnread?: number; linkUrls?: string[]; tags?: string[] }
-  | { type: "typing"; memberId: string; channel: string };
+  | { type: "typing"; memberId: string; name?: string; channel: string };
