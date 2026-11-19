@@ -32,8 +32,8 @@ import { SwipeToReply } from "@/features/thread/SwipeToReply";
 import { SystemCard, cardFor, isCardMessage } from "@/features/thread/SystemCard";
 import { Composer, type ComposerMode } from "@/features/thread/Composer";
 import { KeyboardDock } from "@/features/thread/KeyboardDock";
-import { ChatHeader, HEADER_ROW } from "@/features/thread/ChatHeader";
-import { ThreadSearch } from "@/features/thread/ThreadSearch";
+import { ChatHeader, DockShade, HEADER_ROW } from "@/features/thread/ChatHeader";
+import { MatchBar, useChatSearch } from "@/features/thread/ThreadSearch";
 import { MessageActions, type DeleteScope, type MessageAction } from "@/features/thread/MessageActions";
 import type { HeldMessage } from "@/features/thread/held-message";
 import { ImageViewer, VideoViewer } from "@/features/thread/Attachments";
@@ -91,13 +91,14 @@ export default function ChatScreen() {
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const seekId = useRef<string | null>(null);
+  const seekQuiet = useRef(false);
   const [seekTick, setSeekTick] = useState(0);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const [scrollDate, setScrollDate] = useState("");
   const [dateOn, setDateOn] = useState(false);
   const dateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragging = useRef(false);
-  const showJump = awayFromBottom || t.newBelow > 0 || t.anchored;
+  const showJump = !searchOpen && (awayFromBottom || t.newBelow > 0 || t.anchored);
   const jumpOpacity = useSharedValue(showJump ? 1 : 0);
   useEffect(() => {
     jumpOpacity.value = withTiming(showJump ? 1 : 0, { duration: 180 });
@@ -223,16 +224,37 @@ export default function ChatScreen() {
     const index = items.findIndex((it) => it.key === id);
     if (index < 0) return;
     seekId.current = null;
+    const quiet = seekQuiet.current;
+    seekQuiet.current = false;
     const timer = setTimeout(() => {
-      listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
-      setHighlightId(id);
+      listRef.current?.scrollToIndex({ index, animated: true, viewPosition: quiet ? 0.65 : 0.5 });
+      if (!quiet) setHighlightId(id);
     }, 80);
-    const clear = setTimeout(() => setHighlightId((cur) => (cur === id ? null : cur)), 1700);
+    const clear = setTimeout(() => {
+      if (!quiet) setHighlightId((cur) => (cur === id ? null : cur));
+    }, 1700);
     return () => {
       clearTimeout(timer);
       clearTimeout(clear);
     };
   }, [seekTick, items]);
+
+  const focusMatch = useCallback(
+    (id: string) => {
+      const index = items.findIndex((it) => it.key === id);
+      if (index >= 0) {
+        listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.65 });
+        return;
+      }
+      seekQuiet.current = true;
+      seekId.current = id;
+      setSeekTick((n) => n + 1);
+      t.openAround(id);
+    },
+    [items, t],
+  );
+  const search = useChatSearch(threadId, searchOpen, focusMatch);
+  const searchQuery = searchOpen ? search.query.trim() : "";
 
   const jumpToMessage = useCallback(
     (id: string) => {
@@ -380,6 +402,8 @@ export default function ChatScreen() {
                   onPressReaction={(mm, e) => void t.react(mm.id, e)}
                   onOpenImage={setViewerImage}
                   onOpenVideo={setViewerVideo}
+                  find={searchQuery}
+                  active={search.activeId === m.id}
                 />
               </SwipeToReply>
             );
@@ -433,6 +457,8 @@ export default function ChatScreen() {
                 onPressReaction={() => {}}
                 onOpenImage={setViewerImage}
                 onOpenVideo={setViewerVideo}
+                find={searchQuery}
+                active={false}
               />
               {o.status === "failed" ? <Text style={styles.failedText}>Not sent · tap for options</Text> : null}
             </Pressable>
@@ -461,6 +487,8 @@ export default function ChatScreen() {
                   onPressReaction={(mm, e) => void t.react(mm.id, e)}
                   onOpenImage={setViewerImage}
                   onOpenVideo={setViewerVideo}
+                  find={searchQuery}
+                  active={search.activeId === m.id}
                 />
               </SwipeToReply>
             </View>
@@ -468,7 +496,7 @@ export default function ChatScreen() {
         }
       }
     },
-    [t, isGroup, isClient, showTaskRef, highlightId, openActions, jumpToMessage, onPendingPress, canReply, startReply],
+    [t, isGroup, isClient, showTaskRef, highlightId, openActions, jumpToMessage, onPendingPress, canReply, startReply, searchQuery, search.activeId],
   );
 
   return (
@@ -573,9 +601,10 @@ export default function ChatScreen() {
           <KeyboardDock
             closed={-insets.bottom}
             opened={-space.sm}
-            pointerEvents="box-none"
-            style={styles.composerDock}
+            pointerEvents={searchOpen ? "none" : "box-none"}
+            style={[styles.composerDock, searchOpen && styles.composerHidden]}
           >
+          <DockShade extend={insets.bottom}>
           <Composer
             meta={t.meta}
             mode={mode}
@@ -588,6 +617,7 @@ export default function ChatScreen() {
             onSaveEdit={t.edit}
             onTyping={t.notifyTyping}
           />
+          </DockShade>
           </KeyboardDock>
         ) : null}
       </View>
@@ -598,23 +628,27 @@ export default function ChatScreen() {
         typingNames={typingNames}
         inboxUnread={inboxUnread}
         onBack={goBack}
-        onSearch={() => setSearchOpen((open) => !open)}
+        onSearch={() => setSearchOpen(true)}
+        searching={searchOpen}
+        query={search.query}
+        onQuery={search.setQuery}
+        onCloseSearch={() => {
+          setSearchOpen(false);
+          search.setQuery("");
+        }}
       />
-      {searchOpen ? (
-        <ThreadSearch
-          threadId={threadId}
-          top={insets.top + HEADER_ROW + 8}
-          onClose={() => setSearchOpen(false)}
-          onPick={(id) => {
-            setSearchOpen(false);
-            if (items.some((it) => it.key === id)) jumpToMessage(id);
-            else {
-              seekId.current = id;
-              setSeekTick((n) => n + 1);
-              t.openAround(id);
-            }
-          }}
-        />
+      {searchOpen && search.query.trim().length >= 2 ? (
+        <KeyboardDock closed={-insets.bottom} opened={-space.sm} style={styles.matchDock}>
+          <DockShade extend={insets.bottom}>
+          <MatchBar
+            index={search.index}
+            count={search.hits.length}
+            busy={search.busy}
+            onOlder={search.older}
+            onNewer={search.newer}
+          />
+          </DockShade>
+        </KeyboardDock>
       ) : null}
 
       <MessageActions
@@ -689,6 +723,8 @@ const styles = StyleSheet.create({
   highlight: { backgroundColor: "rgba(10, 132, 255, 0.14)" },
   failedText: { ...type.caption, color: colors.danger, alignSelf: "flex-end", marginRight: space.md, marginBottom: 4 },
   composerDock: { position: "absolute", left: 0, right: 0, bottom: 0 },
+  composerHidden: { opacity: 0 },
+  matchDock: { position: "absolute", left: 0, right: 0, bottom: 0, zIndex: 6 },
   fabDock: { position: "absolute", left: 0, right: 0, bottom: 0, alignItems: "center" },
   dateFloat: { position: "absolute", left: 0, right: 0, alignItems: "center" },
   dateBadge: {

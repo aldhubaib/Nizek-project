@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type ElementRef } from "react";
+import { memo, useRef, useState, type ElementRef, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { Message } from "@/lib/types";
@@ -50,6 +50,11 @@ export type BubbleProps = MediaHandlers & {
   onLongPress: (held: HeldBubble) => void;
   onPressReply: (id: string) => void;
   onPressReaction: (m: Message, emoji: string) => void;
+  /** In-chat search. Matches of `find` are marked; `active` is the one you're on. */
+  find?: string;
+  active?: boolean;
+  /** Preview of a hold. Keeps Read more open if it was open when the hold started. */
+  forceExpanded?: boolean;
 };
 
 const MEDIA_WIDTH = 240;
@@ -72,6 +77,9 @@ export const MessageBubble = memo(function MessageBubble({
   onPressReaction,
   onOpenImage,
   onOpenVideo,
+  find: findProp = "",
+  active = false,
+  forceExpanded = false,
 }: BubbleProps) {
   const hasText = m.body.trim().length > 0;
   const imageOnly = !hasText && m.attachments.length > 0 && m.attachments.every((a) => a.isImage);
@@ -80,8 +88,13 @@ export const MessageBubble = memo(function MessageBubble({
   const task = showTaskRef ? m.task : null;
   const rowRef = useRef<ElementRef<typeof View>>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const expanded = expandedId === m.id;
-  const clipped = expanded ? null : clipBody(m.body);
+  const expanded = forceExpanded || expandedId === m.id;
+  const find = findProp.trim();
+  const clippedRaw = expanded ? null : clipBody(m.body);
+  // The current search hit may sit past "Read more". Open that bubble so the word is visible.
+  const matchHidden =
+    active && !!clippedRaw && find.length >= 2 && !clippedRaw.toLowerCase().includes(find.toLowerCase());
+  const clipped = matchHidden ? null : clippedRaw;
   const hold = () => {
     const node = rowRef.current;
     const finish = (frame: WindowFrame) =>
@@ -97,6 +110,7 @@ export const MessageBubble = memo(function MessageBubble({
         receipt,
         seenBy,
         showTaskRef,
+        expanded,
       });
     if (!node) {
       finish({ x: 16, y: 160, width: 280, height: 64 });
@@ -120,10 +134,9 @@ export const MessageBubble = memo(function MessageBubble({
         delayLongPress={250}
         accessibilityRole="text"
         accessibilityLabel={`${outgoing ? "You" : m.authorName}: ${m.body}`}
-        style={({ pressed }) => [
+        style={[
           styles.bubble,
           outgoing ? styles.bubbleOut : styles.bubbleIn,
-          pressed && (outgoing ? styles.bubbleOutPressed : styles.bubbleInPressed),
           tail && (outgoing ? styles.tailOut : styles.tailIn),
           imageOnly && styles.bubbleImageOnly,
           gutter && styles.bubbleGutter,
@@ -181,7 +194,7 @@ export const MessageBubble = memo(function MessageBubble({
             {splitMentions(clipped ?? m.body, m.mentions).map((part, i) =>
               part.mention ? (
                 <Text key={i} style={styles.mention}>
-                  {part.text}
+                  {mark(part.text, find, active)}
                 </Text>
               ) : (
                 splitLinks(part.text).map((seg, j) =>
@@ -194,10 +207,10 @@ export const MessageBubble = memo(function MessageBubble({
                       onLongPress={hold}
                       accessibilityRole="link"
                     >
-                      {seg.text}
+                      {mark(seg.text, find, active)}
                     </Text>
                   ) : (
-                    <Text key={`${i}-${j}`}>{seg.text}</Text>
+                    <Text key={`${i}-${j}`}>{mark(seg.text, find, active)}</Text>
                   ),
                 )
               ),
@@ -253,6 +266,33 @@ export const MessageBubble = memo(function MessageBubble({
     </View>
   );
 });
+
+/** Case-insensitive slices, so a search word can be painted inside a bubble. */
+function mark(text: string, find: string, active: boolean) {
+  if (find.length < 2) return text;
+  const lower = text.toLowerCase();
+  const needle = find.toLowerCase();
+  const out: ReactNode[] = [];
+  let cursor = 0;
+  let n = 0;
+  while (cursor < text.length) {
+    const at = lower.indexOf(needle, cursor);
+    if (at < 0) {
+      if (cursor === 0) return text;
+      out.push(text.slice(cursor));
+      break;
+    }
+    if (at > cursor) out.push(text.slice(cursor, at));
+    out.push(
+      <Text key={n} style={active ? styles.hitOn : styles.hit}>
+        {text.slice(at, at + needle.length)}
+      </Text>,
+    );
+    n += 1;
+    cursor = at + needle.length;
+  }
+  return out;
+}
 
 function clipBody(body: string): string | null {
   const lines = body.split("\n");
@@ -316,8 +356,6 @@ const styles = StyleSheet.create({
   bubbleGutter: { maxWidth: "78%" },
   bubbleIn: { backgroundColor: colors.bubbleIn },
   bubbleOut: { backgroundColor: colors.bubbleOut },
-  bubbleInPressed: { backgroundColor: colors.bubbleInPressed },
-  bubbleOutPressed: { backgroundColor: colors.bubbleOutPressed },
   bubbleImageOnly: { padding: 3, paddingBottom: 3 },
   tailIn: { borderBottomLeftRadius: 4 },
   tailOut: { borderBottomRightRadius: 4 },
@@ -352,7 +390,9 @@ const styles = StyleSheet.create({
   quoteAuthor: { ...type.footnote, fontWeight: "600" },
   quoteBody: { ...type.footnote, color: colors.textSecondary, marginTop: 1 },
   body: { ...type.bubble, color: colors.textPrimary },
-  readMore: { ...type.footnote, color: colors.primaryStrong, fontWeight: "600", marginTop: 2 },
+  readMore: { ...type.subhead, color: colors.primaryStrong, fontWeight: "600", marginTop: 2 },
+  hit: { backgroundColor: "rgba(255, 159, 10, 0.4)", color: colors.textPrimary },
+  hitOn: { backgroundColor: colors.orange, color: "#241800" },
   mention: { color: colors.mention, fontWeight: "500" },
   link: { color: colors.link, textDecorationLine: "underline" },
   previewWrap: { marginBottom: 14 },

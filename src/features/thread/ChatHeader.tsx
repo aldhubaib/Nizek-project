@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
 import type { ReactNode } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { GlassView } from "expo-glass-effect";
@@ -11,14 +11,57 @@ import { Avatar } from "@/components/Avatar";
 import { ClientChip } from "@/components/ClientChip";
 
 /** How tall the floating controls are, under the status bar. The list clears this. */
-export const HEADER_ROW = 52;
+export const HEADER_ROW = 56;
 
-const FADE = [1, 0.98, 0.92, 0.8, 0.62, 0.42, 0.24, 0.12, 0.04];
+const TOP_SHADE =
+  "linear-gradient(to bottom, rgba(0,0,0,0.96) 0%, rgba(0,0,0,0.88) 38%, rgba(0,0,0,0.5) 72%, rgba(0,0,0,0) 100%)";
+const BOTTOM_SHADE =
+  "linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,0.5) 28%, rgba(0,0,0,0.88) 62%, rgba(0,0,0,0.96) 100%)";
+
+/** Fade under a docked bar. `extend` reaches past the bar to the screen bottom. */
+export function DockShade({ extend, children }: { extend: number; children: ReactNode }) {
+  return (
+    <View>
+      <View pointerEvents="none" style={[styles.dockShade, { bottom: -extend }]}>
+        <EdgeFade edge="bottom" />
+      </View>
+      {children}
+    </View>
+  );
+}
+
+/**
+ * One smooth darkening. Blur sits only on the dark side, so the clear edge
+ * has no seam. `top` is the header, from the screen top to the bar's bottom
+ * edge. `bottom` is the composer, from its top edge to the screen bottom.
+ */
+export function EdgeFade({ edge }: { edge: "top" | "bottom" }) {
+  const top = edge === "top";
+  return (
+    <View pointerEvents="none" style={styles.edge}>
+      {liquidGlass() ? (
+        <View pointerEvents="none" style={top ? styles.edgeBlurTop : styles.edgeBlurBottom}>
+          <GlassView
+            glassEffectStyle="regular"
+            colorScheme="dark"
+            tintColor="rgba(0,0,0,0.28)"
+            style={styles.edgeFill}
+          />
+        </View>
+      ) : null}
+      <View
+        pointerEvents="none"
+        style={[styles.edgeFill, { experimental_backgroundImage: top ? TOP_SHADE : BOTTOM_SHADE }]}
+      />
+    </View>
+  );
+}
 
 /**
  * Floating chat bar. A glass back bubble on the left, a glass island in the
  * middle (avatar, name, and the client badge). Search sits on the right.
- * The top of the screen fades to black, starting below the buttons, so they pop.
+ * The top blurs and darkens from the bottom edge of this bar up to the screen.
+ * While searching, the island gives way to a field and a close button.
  */
 export function ChatHeader({
   meta,
@@ -27,6 +70,10 @@ export function ChatHeader({
   inboxUnread,
   onBack,
   onSearch,
+  searching = false,
+  query = "",
+  onQuery,
+  onCloseSearch,
 }: {
   meta: ThreadMeta | null;
   title: string;
@@ -34,61 +81,94 @@ export function ChatHeader({
   inboxUnread: number;
   onBack: () => void;
   onSearch: () => void;
+  searching?: boolean;
+  query?: string;
+  onQuery?: (query: string) => void;
+  onCloseSearch?: () => void;
 }) {
   const insets = useSafeAreaInsets();
   const typing = typingLabel(typingNames);
   const count = formatUnreadBadge(inboxUnread);
-
   return (
     <View style={styles.overlay} pointerEvents="box-none">
-      <View pointerEvents="none" style={[styles.fade, { height: insets.top + HEADER_ROW + 44 }]}>
-        {FADE.map((opacity, i) => (
-          <View key={i} style={[styles.fadeBand, { backgroundColor: `rgba(0,0,0,${opacity})` }]} />
-        ))}
+      <View pointerEvents="none" style={[styles.fade, { height: insets.top + HEADER_ROW }]}>
+        <EdgeFade edge="top" />
       </View>
 
-      <View style={[styles.row, { marginTop: insets.top }]} pointerEvents="box-none">
-        <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel="Back" style={styles.back}>
-          <Bubble style={styles.backBubble}>
-            <Ionicons name="chevron-back" size={22} color={colors.textPrimary} />
-            {count ? <Text style={styles.backCount}>{count}</Text> : null}
-          </Bubble>
-        </Pressable>
-
-        <Bubble style={styles.island}>
-          {meta ? (
-            <Avatar
-              uri={meta.avatarUrl}
-              name={meta.title}
-              size={28}
-              color={memberColor(meta.threadId)}
-              glyph={glyphFor(meta)}
-              mark={meta.kind === "client" ? "people" : null}
+      {searching ? (
+        <View style={[styles.searchRow, { marginTop: insets.top }]}>
+          <Bubble style={styles.searchField}>
+            <Ionicons name="search" size={20} color={colors.textSecondary} />
+            <TextInput
+              value={query}
+              onChangeText={onQuery}
+              placeholder="Search"
+              placeholderTextColor={colors.placeholder}
+              style={styles.searchInput}
+              autoFocus
+              autoCorrect={false}
+              autoCapitalize="none"
+              returnKeyType="search"
+              keyboardAppearance="dark"
+              selectionColor={colors.primary}
+              accessibilityLabel="Search this chat"
             />
-          ) : (
-            <View style={styles.avatarPlaceholder} />
-          )}
-          <View style={styles.islandText}>
-            <View style={styles.nameRow}>
-              <Text style={styles.title} numberOfLines={1}>
-                {title}
-              </Text>
-              {meta?.kind === "client" ? <ClientChip /> : null}
-            </View>
-            {typing ? (
-              <Text style={styles.typing} numberOfLines={1}>
-                {typing}
-              </Text>
+            {query.length > 0 ? (
+              <Pressable onPress={() => onQuery?.("")} hitSlop={8} accessibilityRole="button" accessibilityLabel="Clear search">
+                <Ionicons name="close-circle" size={20} color={colors.textSecondary} />
+              </Pressable>
             ) : null}
-          </View>
-        </Bubble>
-
-        <Pressable onPress={onSearch} accessibilityRole="button" accessibilityLabel="Search this chat" style={styles.search}>
-          <Bubble style={styles.searchBubble}>
-            <Ionicons name="search-outline" size={20} color={colors.textPrimary} />
           </Bubble>
-        </Pressable>
-      </View>
+          <Pressable onPress={onCloseSearch} accessibilityRole="button" accessibilityLabel="Close search">
+            <Bubble style={styles.iconBubble}>
+              <Ionicons name="close" size={26} color={colors.textPrimary} />
+            </Bubble>
+          </Pressable>
+        </View>
+      ) : (
+        <View style={[styles.row, { marginTop: insets.top }]} pointerEvents="box-none">
+          <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel="Back" style={styles.back}>
+            <Bubble style={styles.backBubble}>
+              <Ionicons name="chevron-back" size={26} color={colors.textPrimary} />
+              {count ? <Text style={styles.backCount}>{count}</Text> : null}
+            </Bubble>
+          </Pressable>
+
+          <Bubble style={styles.island}>
+            {meta ? (
+              <Avatar
+                uri={meta.avatarUrl}
+                name={meta.title}
+                size={32}
+                color={memberColor(meta.threadId)}
+                glyph={glyphFor(meta)}
+                mark={meta.kind === "client" ? "people" : null}
+              />
+            ) : (
+              <View style={styles.avatarPlaceholder} />
+            )}
+            <View style={styles.islandText}>
+              <View style={styles.nameRow}>
+                <Text style={styles.title} numberOfLines={1}>
+                  {title}
+                </Text>
+                {meta?.kind === "client" ? <ClientChip /> : null}
+              </View>
+              {typing ? (
+                <Text style={styles.typing} numberOfLines={1}>
+                  {typing}
+                </Text>
+              ) : null}
+            </View>
+          </Bubble>
+
+          <Pressable onPress={onSearch} accessibilityRole="button" accessibilityLabel="Search this chat" style={styles.search}>
+            <Bubble style={styles.iconBubble}>
+              <Ionicons name="search-outline" size={24} color={colors.textPrimary} />
+            </Bubble>
+          </Pressable>
+        </View>
+      )}
     </View>
   );
 }
@@ -132,27 +212,31 @@ export function typingLabel(names: string[]): string | null {
 const styles = StyleSheet.create({
   overlay: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 20 },
   fade: { position: "absolute", top: 0, left: 0, right: 0 },
-  fadeBand: { flex: 1 },
+  edge: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, overflow: "hidden" },
+  edgeFill: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
+  edgeBlurTop: { position: "absolute", top: 0, left: 0, right: 0, height: "68%" },
+  edgeBlurBottom: { position: "absolute", bottom: 0, left: 0, right: 0, height: "68%" },
+  dockShade: { position: "absolute", top: 0, left: 0, right: 0 },
   row: { height: HEADER_ROW, alignItems: "center", justifyContent: "center" },
-  back: { position: "absolute", left: space.sm, top: 6 },
+  back: { position: "absolute", left: space.sm, top: 5 },
   backBubble: {
-    height: 40,
-    minWidth: 40,
-    paddingHorizontal: 8,
-    borderRadius: 20,
+    height: 46,
+    minWidth: 46,
+    paddingHorizontal: 10,
+    borderRadius: 23,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
   },
-  backCount: { ...type.footnote, color: colors.textPrimary, fontWeight: "600", marginRight: 4 },
+  backCount: { fontSize: 17, fontWeight: "600", color: colors.textPrimary, marginRight: 2 },
   island: {
-    maxWidth: "56%",
-    minHeight: 44,
-    paddingLeft: 6,
-    paddingRight: 12,
-    paddingVertical: 6,
-    borderRadius: 22,
+    maxWidth: "60%",
+    minHeight: 48,
+    paddingLeft: 5,
+    paddingRight: 14,
+    paddingVertical: 4,
+    borderRadius: 24,
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
@@ -160,17 +244,35 @@ const styles = StyleSheet.create({
   },
   islandText: { flexShrink: 1, gap: 1 },
   nameRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  search: { position: "absolute", right: space.sm, top: 6 },
-  searchBubble: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+  search: { position: "absolute", right: space.sm, top: 5 },
+  iconBubble: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
   },
-  avatarPlaceholder: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.surfaceElevated },
-  title: { ...type.subhead, fontWeight: "600", color: colors.textPrimary, flexShrink: 1 },
+  searchRow: {
+    height: HEADER_ROW,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: space.sm,
+    gap: space.sm,
+  },
+  searchField: {
+    flex: 1,
+    height: 44,
+    borderRadius: 22,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    overflow: "hidden",
+  },
+  searchInput: { flex: 1, ...type.body, color: colors.textPrimary, padding: 0 },
+  avatarPlaceholder: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.surfaceElevated },
+  title: { fontSize: 16, fontWeight: "600", color: colors.textPrimary, flexShrink: 1 },
   typing: { ...type.caption, color: colors.primaryStrong },
   bubbleSolid: { backgroundColor: "rgba(28, 28, 30, 0.92)" },
 });

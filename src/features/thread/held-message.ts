@@ -16,6 +16,8 @@ export type HeldBubble = {
   receipt: ReceiptState | "pending" | "failed" | null;
   seenBy: string | null;
   showTaskRef: boolean;
+  /** The bubble was already opened with Read more, so the preview must stay open. */
+  expanded: boolean;
 };
 
 export type HeldCard = {

@@ -15,8 +15,7 @@ import type { HeldMessage } from "./held-message";
 export type MessageAction = "reply" | "copy" | "star" | "edit" | "delete";
 export type DeleteScope = "me" | "everyone";
 
-const MENU_W = 216;
-const ROW_H = 44;
+const ROW_H = 50;
 const GAP = 8;
 const QUICK = REACTION_EMOJIS.slice(0, 8);
 
@@ -45,12 +44,14 @@ export function MessageActions({
   const insets = useSafeAreaInsets();
   const [page, setPage] = useState<"actions" | "delete">("actions");
   const [grid, setGrid] = useState(false);
+  const [bubbleH, setBubbleH] = useState<number | null>(null);
   const id = m?.id ?? null;
   const [seen, setSeen] = useState(id);
   if (id !== seen) {
     setSeen(id);
     setPage("actions");
     setGrid(false);
+    setBubbleH(null);
   }
 
   const scale = useSharedValue(0.92);
@@ -86,26 +87,44 @@ export function MessageActions({
   const alignRight = target?.kind === "bubble" && target.outgoing;
   const topLimit = insets.top + 8;
   const bottomLimit = screenH - Math.max(insets.bottom, 8) - 8;
-  const tooTall = Boolean(frame && frame.height + emojiH + menuH + GAP * 2 > bottomLimit - (insets.top + 72));
-  let shift = 0;
-  if (frame && !tooTall) {
-    const menuBottom = () => frame.y + shift + frame.height + GAP + menuH;
-    const emojiTop = () => frame.y + shift - GAP - emojiH;
-    if (menuBottom() > bottomLimit) shift -= menuBottom() - bottomLimit;
+  // The held frame's height can be larger than the bubble we actually draw
+  // (a Read more preview, or a measurement through the flipped list). Place
+  // the menu from the height the preview lays out, so it sits on the bubble.
+  const contentH = bubbleH ?? frame?.height ?? 0;
+  const maxShown = Math.max(160, bottomLimit - topLimit - menuH - emojiH - GAP * 2);
+  const shownH = Math.min(contentH, maxShown);
+  const clip = contentH > shownH + 2;
+  let messageTop = frame?.y ?? 0;
+  if (frame && bubbleH != null) {
+    const menuBottom = () => messageTop + shownH + GAP + menuH;
+    const emojiTop = () => messageTop - GAP - emojiH;
+    if (menuBottom() > bottomLimit) messageTop -= menuBottom() - bottomLimit;
     if (emojiTop() < topLimit) {
       const room = bottomLimit - menuBottom();
       const need = topLimit - emojiTop();
-      if (room > 0) shift += Math.min(room, need);
+      if (room > 0) messageTop += Math.min(room, need);
     }
+    if (messageTop < topLimit) messageTop = topLimit;
   }
-  const messageTop = frame ? (tooTall ? bottomLimit - menuH - GAP - frame.height : frame.y + shift) : 0;
-  const menuY = frame ? (tooTall ? bottomLimit - menuH : messageTop + frame.height + GAP) : 0;
-  // A message taller than the screen keeps its emoji on the visible part of the
-  // bubble, under the status-bar fade, instead of pinning it to the top edge.
-  const emojiY = frame ? (tooTall ? insets.top + 84 : messageTop - GAP - emojiH) : 0;
+  const menuY = messageTop + shownH + GAP;
+  const emojiAbove = messageTop - GAP - emojiH;
+  // When the bubble is pinned to the top of the screen, the emoji sits on
+  // the first lines of it instead of leaving a gap or clipping off.
+  const emojiY = emojiAbove >= topLimit - 4 ? emojiAbove : messageTop + 18;
+  const menuLabels =
+    page === "delete"
+      ? [forEveryone ? "Delete for everyone" : "", "Delete for me", "Cancel"].filter((label) => label.length > 0)
+      : [
+          canReply ? "Reply" : "",
+          hasText ? "Copy" : "",
+          m?.important ? "Unstar" : "Star",
+          own && plain && hasText ? "Edit" : "",
+          "Delete",
+        ].filter((label) => label.length > 0);
+  const menuW = menuWidth(menuLabels);
   const menuX = frame
-    ? clampX(alignRight ? frame.x + frame.width - MENU_W : frame.x, MENU_W, screenW)
-    : (screenW - MENU_W) / 2;
+    ? clampX(alignRight ? frame.x + frame.width - menuW : frame.x, menuW, screenW)
+    : (screenW - menuW) / 2;
   const pillW = Math.min(300, screenW - 24);
   const pillX = frame
     ? clampX(alignRight ? frame.x + frame.width - pillW : frame.x, pillW, screenW)
@@ -123,7 +142,21 @@ export function MessageActions({
         <Pressable style={styles.fill} onPress={onClose} accessibilityLabel="Close" />
         {m && frame && target ? (
           <Animated.View style={[styles.fill, pop]} pointerEvents="box-none">
-            <View pointerEvents="none" style={[styles.preview, { left: frame.x, top: messageTop, width: frame.width }]}>
+            <View
+              pointerEvents="none"
+              style={[
+                styles.preview,
+                { left: frame.x, top: messageTop, width: frame.width },
+                bubbleH != null && clip && { height: shownH, overflow: "hidden" },
+              ]}
+            >
+              <View
+                onLayout={(e) => {
+                  const h = Math.round(e.nativeEvent.layout.height);
+                  setBubbleH((cur) => (cur === h ? cur : h));
+                }}
+                style={bubbleH != null && clip ? { transform: [{ translateY: -(contentH - shownH) }] } : undefined}
+              >
               {target.kind === "bubble" ? (
                 <MessageBubble
                   message={m}
@@ -136,6 +169,7 @@ export function MessageActions({
                   seenBy={target.seenBy}
                   memberId={memberId}
                   showTaskRef={target.showTaskRef}
+                  forceExpanded={target.expanded}
                   onLongPress={() => {}}
                   onPressReply={() => {}}
                   onPressReaction={() => {}}
@@ -153,9 +187,10 @@ export function MessageActions({
                   onOpenVideo={() => {}}
                 />
               )}
+              </View>
             </View>
 
-            <View style={[styles.emojiDock, { left: pillX, top: emojiY, width: pillW }]}>
+            {bubbleH != null ? <View style={[styles.emojiDock, { left: pillX, top: emojiY, width: pillW }]}>
               <GlassCard style={styles.emojiPill}>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.emojiRow}>
                   {QUICK.map((e) => (
@@ -168,7 +203,7 @@ export function MessageActions({
                   accessibilityLabel="More reactions"
                   style={styles.more}
                 >
-                  <Ionicons name={grid ? "chevron-up" : "chevron-down"} size={16} color={colors.textSecondary} />
+                  <Ionicons name={grid ? "chevron-up" : "chevron-down"} size={20} color={colors.textSecondary} />
                 </Pressable>
               </GlassCard>
               {grid ? (
@@ -178,9 +213,9 @@ export function MessageActions({
                   ))}
                 </GlassCard>
               ) : null}
-            </View>
+            </View> : null}
 
-            <View style={[styles.menuDock, { left: menuX, top: menuY, width: MENU_W }]}>
+            {bubbleH != null ? <View style={[styles.menuDock, { left: menuX, top: menuY, width: menuW }]}>
               <GlassCard style={styles.menu}>
                 {page === "actions" ? (
                   <>
@@ -205,12 +240,18 @@ export function MessageActions({
                   </>
                 )}
               </GlassCard>
-            </View>
+            </View> : null}
           </Animated.View>
         ) : null}
       </View>
     </Modal>
   );
+}
+
+/** Wide enough for the longest label, plus a little air past the icon and the word. */
+function menuWidth(labels: string[]) {
+  const longest = labels.reduce((n, label) => Math.max(n, label.length), 0);
+  return 32 + 24 + 14 + Math.ceil(longest * 10) + 10;
 }
 
 function clampX(x: number, width: number, screenW: number) {
@@ -244,7 +285,7 @@ function MenuRow({
   const tint = destructive ? colors.danger : colors.textPrimary;
   return (
     <Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}>
-      <Ionicons name={icon} size={20} color={tint} />
+      <Ionicons name={icon} size={24} color={tint} />
       <Text style={[styles.rowLabel, { color: tint }]}>{label}</Text>
     </Pressable>
   );
@@ -288,16 +329,17 @@ const styles = StyleSheet.create({
   emojiMine: { backgroundColor: "rgba(255,255,255,0.12)" },
   emojiText: { fontSize: 24 },
   menuDock: { position: "absolute" },
-  menu: { borderRadius: radius.lg, overflow: "hidden", paddingVertical: 4 },
+  menu: { borderRadius: 22, overflow: "hidden", paddingVertical: 6, paddingHorizontal: 4 },
   solid: { backgroundColor: colors.surface },
   row: {
     height: ROW_H,
+    width: "100%",
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
-    paddingHorizontal: 14,
+    gap: 14,
+    paddingHorizontal: 16,
   },
   rowPressed: { backgroundColor: "rgba(255,255,255,0.08)" },
-  rowLabel: { ...type.subhead, flex: 1 },
+  rowLabel: { ...type.body },
   rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.separator, marginHorizontal: 12 },
 });

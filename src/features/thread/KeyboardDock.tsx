@@ -1,7 +1,7 @@
 import { type ReactNode } from "react";
 import { type StyleProp, type ViewStyle } from "react-native";
 import Animated, { Extrapolation, interpolate, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
-import { useKeyboardHandler } from "react-native-keyboard-controller";
+import { KeyboardController, useKeyboardHandler } from "react-native-keyboard-controller";
 
 type Props = {
   children: ReactNode;
@@ -21,8 +21,11 @@ type Props = {
  * while the keyboard eases up underneath it. `onMove` is the live frame.
  */
 export function KeyboardDock({ children, style, closed, opened, pointerEvents }: Props) {
-  const height = useSharedValue(0);
-  const progress = useSharedValue(0);
+  // A dock that mounts while the keyboard is already up never gets a move
+  // event, so it would sit under the keyboard until the next open.
+  const visible = KeyboardController.isVisible();
+  const height = useSharedValue(visible ? KeyboardController.state().height : 0);
+  const progress = useSharedValue(visible ? 1 : 0);
 
   useKeyboardHandler(
     {
