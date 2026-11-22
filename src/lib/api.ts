@@ -49,7 +49,7 @@ async function request<T>(
     });
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") throw err;
-    throw new ApiError(0, "Can't reach the server. Check your connection.");
+    throw new ApiError(0, `Can't reach ${API_URL}.`);
   }
 
   if (!res.ok) {

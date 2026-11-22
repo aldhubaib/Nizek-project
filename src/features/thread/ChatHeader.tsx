@@ -1,6 +1,8 @@
 import { Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
 import type { ReactNode } from "react";
 import { Ionicons } from "@expo/vector-icons";
+import RawMaskedView from "@react-native-masked-view/masked-view";
+import { BlurView } from "expo-blur";
 import { GlassView } from "expo-glass-effect";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { ThreadMeta } from "@/lib/types";
@@ -10,13 +12,16 @@ import { liquidGlass } from "@/components/liquid-glass";
 import { Avatar } from "@/components/Avatar";
 import { ClientChip } from "@/components/ClientChip";
 
+// The package's types target an older React class component.
+const MaskedView = RawMaskedView as unknown as (props: {
+  style?: StyleProp<ViewStyle>;
+  pointerEvents?: "none";
+  maskElement: ReactNode;
+  children?: ReactNode;
+}) => ReactNode;
+
 /** How tall the floating controls are, under the status bar. The list clears this. */
 export const HEADER_ROW = 56;
-
-const TOP_SHADE =
-  "linear-gradient(to bottom, rgba(0,0,0,0.96) 0%, rgba(0,0,0,0.88) 38%, rgba(0,0,0,0.5) 72%, rgba(0,0,0,0) 100%)";
-const BOTTOM_SHADE =
-  "linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,0.5) 28%, rgba(0,0,0,0.88) 62%, rgba(0,0,0,0.96) 100%)";
 
 /** Fade under a docked bar. `extend` reaches past the bar to the screen bottom. */
 export function DockShade({ extend, children }: { extend: number; children: ReactNode }) {
@@ -30,25 +35,31 @@ export function DockShade({ extend, children }: { extend: number; children: Reac
   );
 }
 
+/** Strongest at the phone edge, gone at the inner edge of the bar. No plate. */
+const TOP_SHADE =
+  "linear-gradient(to bottom, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.18) 58%, rgba(0,0,0,0) 100%)";
+const BOTTOM_SHADE =
+  "linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,0.18) 42%, rgba(0,0,0,0.55) 100%)";
+const TOP_MASK = "linear-gradient(to bottom, black 0%, transparent 100%)";
+const BOTTOM_MASK = "linear-gradient(to bottom, transparent 0%, black 100%)";
+
 /**
- * One smooth darkening. Blur sits only on the dark side, so the clear edge
- * has no seam. `top` is the header, from the screen top to the bar's bottom
- * edge. `bottom` is the composer, from its top edge to the screen bottom.
+ * A fade. Blur and darkness are strongest at the phone edge and reach nothing
+ * at the inner edge of this box.
  */
 export function EdgeFade({ edge }: { edge: "top" | "bottom" }) {
   const top = edge === "top";
   return (
     <View pointerEvents="none" style={styles.edge}>
-      {liquidGlass() ? (
-        <View pointerEvents="none" style={top ? styles.edgeBlurTop : styles.edgeBlurBottom}>
-          <GlassView
-            glassEffectStyle="regular"
-            colorScheme="dark"
-            tintColor="rgba(0,0,0,0.28)"
-            style={styles.edgeFill}
-          />
-        </View>
-      ) : null}
+      <MaskedView
+        pointerEvents="none"
+        style={styles.edgeFill}
+        maskElement={
+          <View style={[styles.mask, { experimental_backgroundImage: top ? TOP_MASK : BOTTOM_MASK }]} />
+        }
+      >
+        <BlurView intensity={100} tint="dark" blurMethod="dimezisBlurView" style={styles.edgeFill} />
+      </MaskedView>
       <View
         pointerEvents="none"
         style={[styles.edgeFill, { experimental_backgroundImage: top ? TOP_SHADE : BOTTOM_SHADE }]}
@@ -60,7 +71,7 @@ export function EdgeFade({ edge }: { edge: "top" | "bottom" }) {
 /**
  * Floating chat bar. A glass back bubble on the left, a glass island in the
  * middle (avatar, name, and the client badge). Search sits on the right.
- * The top blurs and darkens from the bottom edge of this bar up to the screen.
+ * Behind the controls, the chat blurs and darkens toward the top of the phone.
  * While searching, the island gives way to a field and a close button.
  */
 export function ChatHeader({
@@ -214,8 +225,7 @@ const styles = StyleSheet.create({
   fade: { position: "absolute", top: 0, left: 0, right: 0 },
   edge: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, overflow: "hidden" },
   edgeFill: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
-  edgeBlurTop: { position: "absolute", top: 0, left: 0, right: 0, height: "68%" },
-  edgeBlurBottom: { position: "absolute", bottom: 0, left: 0, right: 0, height: "68%" },
+  mask: { flex: 1 },
   dockShade: { position: "absolute", top: 0, left: 0, right: 0 },
   row: { height: HEADER_ROW, alignItems: "center", justifyContent: "center" },
   back: { position: "absolute", left: space.sm, top: 5 },
