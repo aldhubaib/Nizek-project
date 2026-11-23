@@ -52,6 +52,30 @@ export function filterMentionables(list: Mentionable[], query: string, includeAl
   return pool.filter((m) => m.name.toLowerCase().includes(q)).slice(0, 8);
 }
 
+/** Match existing display mention names back to mentionables when editing a message. */
+export function resolveExistingMentions(
+  names: readonly string[],
+  mentionables: readonly Mentionable[],
+  includeAll: boolean,
+): Mentionable[] {
+  if (names.length === 0) return [];
+  const byLower = new Map<string, Mentionable>();
+  if (includeAll) byLower.set(ALL_MENTION_NAME.toLowerCase(), { id: ALL_MENTION_ID, name: ALL_MENTION_NAME });
+  for (const m of mentionables) {
+    byLower.set(m.name.toLowerCase(), m);
+  }
+  const seen = new Set<string>();
+  const resolved: Mentionable[] = [];
+  for (const name of names) {
+    const match = byLower.get(name.toLowerCase());
+    if (match && !seen.has(match.id)) {
+      seen.add(match.id);
+      resolved.push(match);
+    }
+  }
+  return resolved;
+}
+
 /**
  * Split a display body into text and "@Name" runs so the bubble can tint the
  * names it knows were mentions (the server lists them in `mentions`).

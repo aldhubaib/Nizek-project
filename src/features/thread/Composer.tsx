@@ -20,7 +20,14 @@ import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import * as Haptics from "expo-haptics";
 import type { Message, ThreadMeta } from "@/lib/types";
-import { encodeMentions, filterMentionables, mentionQueryAt, splitMentions, type Mentionable } from "@/lib/mentions";
+import {
+  encodeMentions,
+  filterMentionables,
+  mentionQueryAt,
+  resolveExistingMentions,
+  splitMentions,
+  type Mentionable,
+} from "@/lib/mentions";
 import { formatBytes } from "@/lib/format";
 import { colors, memberColor, radius, space, type } from "@/theme";
 import { liquidGlass } from "@/components/liquid-glass";
@@ -159,7 +166,6 @@ function GrowingInput({
   width,
   onChangeText,
   onSelectionChange,
-  onMetrics,
   onIntrinsic,
   onFocus,
   onBlur,
@@ -173,7 +179,6 @@ function GrowingInput({
   width: number;
   onChangeText: (value: string) => void;
   onSelectionChange: (e: TextInputSelectionChangeEvent) => void;
-  onMetrics: (metrics: { lines: number; lineWidth: number }) => void;
   onIntrinsic?: (width: number) => void;
   onFocus?: () => void;
   onBlur?: () => void;
@@ -206,7 +211,6 @@ function GrowingInput({
     setMeasured((prev) =>
       prev.lines === nextLines && prev.height === nextHeight && sameMarks(prev.marks, marks) ? prev : { lines: nextLines, height: nextHeight, marks },
     );
-    onMetrics({ lines: nextLines, lineWidth: Math.ceil(laid[0]?.width ?? 0) });
   };
 
   const onIntrinsicLayout = (e: TextLayoutEvent) => {
@@ -315,7 +319,7 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
     if (mode.kind === "edit") {
       setText(mode.message.body);
       setCaret(mode.message.body.length);
-      setPicked([]);
+      setPicked(resolveExistingMentions(mode.message.mentions, meta.mentionables, meta.kind !== "direct"));
       setFiles([]);
     } else {
       setText("");
@@ -358,7 +362,7 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
     return () => clearTimeout(t);
   }, [focusKey, editingInitialLen]);
 
-  const blocked = blockedReason(meta);
+  const blocked = blockedReason(meta, mode);
 
   // ── Mentions ───────────────────────────────────────────────────────────────
   const canMention = meta.mentionables.length > 0;
@@ -408,7 +412,6 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
     if (v.trim() && mode.kind === "new") onTyping();
   };
 
-  const onMetrics = () => {};
   const onIntrinsic = (width: number) => setIntrinsic((prev) => (prev === width ? prev : width));
 
   // ── Files ──────────────────────────────────────────────────────────────────
@@ -627,7 +630,6 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
         width={textWidth}
         onChangeText={onChangeText}
         onSelectionChange={onSelectionChange}
-        onMetrics={onMetrics}
         onIntrinsic={onIntrinsic}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
@@ -830,7 +832,7 @@ function ContextStrip({
   );
 }
 
-function blockedReason(meta: ThreadMeta): { icon: keyof typeof Ionicons.glyphMap; text: string } | null {
+function blockedReason(meta: ThreadMeta, mode: ComposerMode): { icon: keyof typeof Ionicons.glyphMap; text: string } | null {
   if (meta.inactive) {
     return {
       icon: "lock-closed",
@@ -841,6 +843,15 @@ function blockedReason(meta: ThreadMeta): { icon: keyof typeof Ionicons.glyphMap
     return {
       icon: "eye-outline",
       text: meta.kind === "announcements" ? "Only admins can post announcements." : "You can view this chat but not post.",
+    };
+  }
+  if (meta.replyOnly && mode.kind === "new" && !mode.replyTo) {
+    return {
+      icon: "return-up-back-outline",
+      text:
+        meta.kind === "announcements"
+          ? "Only admins can post announcements. Swipe a message to reply."
+          : "Replies only. Swipe a message to reply.",
     };
   }
   return null;

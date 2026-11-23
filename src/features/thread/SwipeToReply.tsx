@@ -21,6 +21,8 @@ const TRIGGER = 56;
 const MAX_TRAVEL = 84;
 /** Movement before the row claims the touch (keeps taps and scrolls intact). */
 const CLAIM_DX = 10;
+/** Keep the left screen edge free so iOS native swipe-back pops the chat. */
+const LEFT_EDGE_GUARD = 24;
 
 /**
  * WhatsApp's swipe-right-to-reply (and optional swipe-left for Message Info on
@@ -81,7 +83,7 @@ export function SwipeToReply({
     if (touch.current.blocked) return false;
     const dx = e.nativeEvent.pageX - touch.current.startX;
     const dy = e.nativeEvent.pageY - touch.current.startY;
-    if (enabled && dx > CLAIM_DX && dx > Math.abs(dy) * 1.5) {
+    if (enabled && touch.current.startX >= LEFT_EDGE_GUARD && dx > CLAIM_DX && dx > Math.abs(dy) * 1.5) {
       touch.current.dir = "right";
       return true;
     }
