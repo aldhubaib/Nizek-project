@@ -6,15 +6,13 @@ import { formatUnreadBadge } from "@/lib/format";
 export function UnreadBadge({
   count,
   dot = false,
-  muted = false,
 }: {
   count: number;
   dot?: boolean;
-  muted?: boolean;
 }) {
   if (count <= 0 && !dot) return null;
   return (
-    <View style={[styles.badge, muted && styles.muted]}>
+    <View style={styles.badge}>
       {count > 0 ? <Text style={styles.text}>{formatUnreadBadge(count)}</Text> : null}
     </View>
   );
@@ -30,6 +28,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  muted: { backgroundColor: colors.textSecondary },
   text: { color: colors.primaryText, fontSize: 12, fontWeight: "700" },
 });

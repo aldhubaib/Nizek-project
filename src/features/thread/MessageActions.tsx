@@ -82,7 +82,7 @@ export function MessageActions({
   const rows =
     page === "delete"
       ? (forEveryone ? 1 : 0) + 2
-      : (canReply ? 1 : 0) + (hasText ? 1 : 0) + (canShare ? 1 : 0) + 1 + (own ? 1 : 0) + (own && plain ? 1 : 0) + 1;
+      : (canReply ? 1 : 0) + (hasText ? 1 : 0) + (canShare ? 1 : 0) + 1 + (own ? 1 : 0) + (own && plain ? 1 : 0) + (plain ? 1 : 0);
   const emojiH = grid ? 232 : 52;
   const menuH = rows * ROW_H + 8;
 
@@ -124,7 +124,7 @@ export function MessageActions({
           m?.important ? "Unstar" : "Star",
           own ? "Info" : "",
           own && plain ? "Edit" : "",
-          "Delete",
+          plain ? "Delete" : "",
         ].filter((label) => label.length > 0);
   const menuW = menuWidth(menuLabels);
   const menuX = frame
@@ -232,7 +232,7 @@ export function MessageActions({
                     />
                     {own ? <MenuRow icon="information-circle-outline" label="Info" onPress={() => onAction("info")} /> : null}
                     {own && plain ? <MenuRow icon="pencil-outline" label="Edit" onPress={() => onAction("edit")} /> : null}
-                    <MenuRow icon="trash-outline" label="Delete" destructive onPress={() => setPage("delete")} />
+                    {plain ? <MenuRow icon="trash-outline" label="Delete" destructive onPress={() => setPage("delete")} /> : null}
                   </>
                 ) : (
                   <>

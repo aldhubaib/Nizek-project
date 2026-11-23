@@ -23,7 +23,7 @@ export default function StarredScreen() {
   });
 
   const open = (m: ImportantMessage) =>
-    router.push({ pathname: "/chat/[threadId]", params: { threadId: m.threadId } });
+    router.push({ pathname: "/chat/[threadId]", params: { threadId: m.threadId, messageId: m.id } });
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top + voiceBarInset }]}>

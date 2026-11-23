@@ -85,9 +85,7 @@ export default function AppLayout() {
                 name="chat/[threadId]"
                 options={{
                   animation: "slide_from_right",
-                  // Swipe right replies to a message. The edge swipe must not pop the chat.
-                  gestureEnabled: false,
-                  fullScreenGestureEnabled: false,
+                  gestureEnabled: true,
                 }}
               />
               <Stack.Screen name="search" options={{ animation: "slide_from_right" }} />

@@ -16,6 +16,7 @@ import { Avatar } from "@/components/Avatar";
 import { ClientChip } from "@/components/ClientChip";
 import { SearchField } from "@/components/SearchField";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
+import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
 
 function avatarGlyph(thread: InboxThread): "megaphone" | "people" | "briefcase" | null {
   if (thread.kind === "announcements") return "megaphone";
@@ -102,11 +103,12 @@ export default function ShareTargetScreen() {
     [draft, clearSharedPayloads, router],
   );
 
+  const voiceBarInset = useVoiceBarInset();
   const hasContent = Boolean(draft && (draft.text.length > 0 || draft.files.length > 0));
   const busy = isResolving || preparing;
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
+    <View style={[styles.screen, { paddingTop: insets.top + voiceBarInset }]}>
       <View style={styles.header}>
         <Pressable onPress={dismiss} hitSlop={10} accessibilityRole="button" accessibilityLabel="Cancel">
           <Text style={styles.cancelText}>Cancel</Text>

@@ -10,7 +10,7 @@ export function formatInboxTime(iso: string): string {
   if (isThisWeek(d, { weekStartsOn: 1 }) && differenceInCalendarDays(new Date(), d) < 7) {
     return format(d, "EEEE");
   }
-  return isThisYear(d) ? format(d, "MM/dd/yy") : format(d, "MM/dd/yy");
+  return format(d, "MM/dd/yy");
 }
 
 /** Time inside a bubble: "3:42 PM". */

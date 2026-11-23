@@ -156,19 +156,19 @@ function describePush(status: PushStatus): {
       };
     case "unsupported":
       return {
-        label: "Needs a real phone",
+        label: "Unavailable",
         tint: colors.textSecondary,
         icon: "notifications-off-outline",
         actionable: false,
-        hint: "Push notifications do not work in the simulator. Install the app on a phone to test them.",
+        hint: "Push notifications are not available on this device.",
       };
     case "not-configured":
       return {
         label: "Not set up",
         tint: colors.warning,
-        icon: "construct-outline",
+        icon: "notifications-off-outline",
         actionable: false,
-        hint: "This build has no push project. Run `npx eas init` in the mobile folder and rebuild (see README).",
+        hint: "Push notifications are not enabled for this build yet.",
       };
     case "error":
     default:

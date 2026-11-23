@@ -321,14 +321,17 @@ export default function ChatScreen() {
     (id: string) => {
       const index = items.findIndex((it) => it.key === id);
       if (index === -1) {
-        Alert.alert("Message not loaded", "Scroll up to load older messages and try again.");
+        seekQuiet.current = false;
+        seekId.current = id;
+        setSeekTick((n) => n + 1);
+        t.openAround(id);
         return;
       }
       listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
       setHighlightId(id);
       setTimeout(() => setHighlightId((cur) => (cur === id ? null : cur)), 1600);
     },
-    [items],
+    [items, t],
   );
 
   // ── Message actions ────────────────────────────────────────────────────────
@@ -422,8 +425,6 @@ export default function ChatScreen() {
           break;
         case "edit":
           setMode({ kind: "edit", message: m });
-          break;
-        case "delete":
           break;
       }
     },

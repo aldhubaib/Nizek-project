@@ -174,22 +174,6 @@ export function useInbox() {
     [clearUnread, queryClient],
   );
 
-  /** Own message sent from the composer: move the row up right away. */
-  const previewOwnMessage = useCallback(
-    (threadId: string, preview: string) => {
-      patch((threads) =>
-        sortThreads(
-          threads.map((t) =>
-            t.id === threadId
-              ? { ...t, lastMessage: preview, lastAuthor: "You", lastAt: new Date().toISOString() }
-              : t,
-          ),
-        ),
-      );
-    },
-    [patch],
-  );
-
   return {
     threads: query.data ?? [],
     isLoading: query.isPending,
@@ -199,7 +183,6 @@ export function useInbox() {
     clearUnread,
     rememberUnread,
     markReadThread,
-    previewOwnMessage,
   };
 }
 
