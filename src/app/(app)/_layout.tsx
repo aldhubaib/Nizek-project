@@ -90,6 +90,7 @@ export default function AppLayout() {
               />
               <Stack.Screen name="search" options={{ animation: "slide_from_right" }} />
               <Stack.Screen name="share" options={{ animation: "slide_from_bottom" }} />
+              <Stack.Screen name="forward" options={{ animation: "slide_from_bottom" }} />
             </Stack>
             <VoiceMiniPlayer />
           </VoicePlaybackProvider>

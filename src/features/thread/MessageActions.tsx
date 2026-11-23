@@ -12,7 +12,7 @@ import { SystemCard } from "./SystemCard";
 import { isCardMessage } from "./cards";
 import type { HeldMessage } from "./held-message";
 
-export type MessageAction = "reply" | "copy" | "share" | "star" | "info" | "edit" | "delete";
+export type MessageAction = "reply" | "copy" | "share" | "forward" | "star" | "info" | "edit" | "delete";
 export type DeleteScope = "me" | "everyone";
 
 const ROW_H = 40;
@@ -76,13 +76,21 @@ export function MessageActions({
   const plain = m ? !isCardMessage(m) : false;
   const hasText = Boolean(m?.body.trim());
   const canShare = Boolean(m && (hasText || m.attachments.length > 0 || !plain));
+  const canForward = Boolean(m && plain && (hasText || m.attachments.length > 0));
   const fresh = m ? openedAt - new Date(m.createdAt).getTime() <= DELETE_FOR_EVERYONE_MS : false;
   const forEveryone = Boolean(own && fresh);
 
   const rows =
     page === "delete"
       ? (forEveryone ? 1 : 0) + 2
-      : (canReply ? 1 : 0) + (hasText ? 1 : 0) + (canShare ? 1 : 0) + 1 + (own ? 1 : 0) + (own && plain ? 1 : 0) + (plain ? 1 : 0);
+      : (canReply ? 1 : 0) +
+        (hasText ? 1 : 0) +
+        (canShare ? 1 : 0) +
+        (canForward ? 1 : 0) +
+        1 +
+        (own ? 1 : 0) +
+        (own && plain ? 1 : 0) +
+        (plain ? 1 : 0);
   const emojiH = grid ? 232 : 52;
   const menuH = rows * ROW_H + 8;
 
@@ -225,6 +233,9 @@ export function MessageActions({
                     {canReply ? <MenuRow icon="arrow-undo-outline" label="Reply" onPress={() => onAction("reply")} /> : null}
                     {hasText ? <MenuRow icon="copy-outline" label="Copy" onPress={() => onAction("copy")} /> : null}
                     {canShare ? <MenuRow icon="share-outline" label="Share" onPress={() => onAction("share")} /> : null}
+                    {canForward ? (
+                      <MenuRow icon="arrow-redo-outline" label="Forward" onPress={() => onAction("forward")} />
+                    ) : null}
                     <MenuRow
                       icon={m.important ? "star" : "star-outline"}
                       label={m.important ? "Unstar" : "Star"}

@@ -1,42 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 import { useIncomingShare } from "expo-sharing";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
-import { avatarSize, colors, radius, space, type } from "@/theme";
+import { colors, radius, space, type } from "@/theme";
 import { formatBytes } from "@/lib/format";
 import type { InboxThread } from "@/lib/types";
 import { useInbox } from "@/features/inbox/useInbox";
+import { ChatPickerList } from "@/features/inbox/ChatPickerList";
 import { normalizeIncomingPayloads, type ShareDraft } from "@/features/share/incoming";
 import { stageShareDraft } from "@/features/share/draft-handoff";
-import { Avatar } from "@/components/Avatar";
-import { ClientChip } from "@/components/ClientChip";
 import { SearchField } from "@/components/SearchField";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
-
-function avatarGlyph(thread: InboxThread): "megaphone" | "people" | "briefcase" | null {
-  if (thread.kind === "announcements") return "megaphone";
-  if (thread.kind === "project" && !thread.logoUrl) return "briefcase";
-  return null;
-}
-
-function subtitleFor(thread: InboxThread): string {
-  if (thread.subtitle) return thread.subtitle;
-  switch (thread.kind) {
-    case "project":
-      return "Project chat";
-    case "client":
-      return "Client chat";
-    case "direct":
-      return "Direct message";
-    default:
-      return "";
-  }
-}
 
 export default function ShareTargetScreen() {
   const insets = useSafeAreaInsets();
@@ -186,71 +165,17 @@ export default function ShareTargetScreen() {
 
           <SearchField value={query} onChangeText={setQuery} placeholder="Search chats" />
 
-          <FlatList
-            data={writableThreads}
-            keyExtractor={(t) => t.id}
-            keyboardDismissMode="on-drag"
-            keyboardShouldPersistTaps="handled"
-            ItemSeparatorComponent={Separator}
-            contentContainerStyle={
-              writableThreads.length === 0 ? styles.emptyList : { paddingBottom: Math.max(insets.bottom, space.lg) }
-            }
-            renderItem={({ item }) => {
-              const uri = item.logoUrl ?? item.peerImageUrl;
-              const client = item.kind === "client";
-              const sub = subtitleFor(item);
-              return (
-                <Pressable
-                  onPress={() => pickThread(item)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Send to ${item.name}`}
-                  style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-                >
-                  <Avatar
-                    uri={uri}
-                    name={item.name}
-                    color={item.avatar}
-                    size={avatarSize.row}
-                    glyph={avatarGlyph(item)}
-                    mark={client ? "people" : null}
-                  />
-                  <View style={styles.rowBody}>
-                    <View style={styles.nameRow}>
-                      <Text style={styles.rowName} numberOfLines={1}>
-                        {item.name}
-                      </Text>
-                      {client ? <ClientChip /> : null}
-                    </View>
-                    {sub ? (
-                      <Text style={styles.rowSub} numberOfLines={1}>
-                        {sub}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
-                </Pressable>
-              );
-            }}
-            ListEmptyComponent={
-              loadingInbox ? (
-                <LoadingState />
-              ) : (
-                <EmptyState
-                  icon="chatbubbles-outline"
-                  title={query.trim() ? "No matching chats" : "No writable chats"}
-                  body={query.trim() ? "Try a different name." : "Open a chat you can send messages to."}
-                />
-              )
-            }
+          <ChatPickerList
+            threads={writableThreads}
+            loading={loadingInbox}
+            query={query}
+            onPick={pickThread}
+            bottomInset={insets.bottom}
           />
         </>
       )}
     </View>
   );
-}
-
-function Separator() {
-  return <View style={styles.separator} />;
 }
 
 const styles = StyleSheet.create({
@@ -292,19 +217,4 @@ const styles = StyleSheet.create({
   previewText: { ...type.subhead, color: colors.textPrimary },
   warningRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   warningText: { ...type.caption, color: colors.warning, flex: 1 },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: space.lg,
-    paddingVertical: 10,
-    gap: space.md,
-    backgroundColor: colors.screen,
-  },
-  rowPressed: { backgroundColor: colors.surface },
-  rowBody: { flex: 1, minWidth: 0, gap: 2 },
-  nameRow: { flexDirection: "row", alignItems: "center", gap: space.xs },
-  rowName: { ...type.rowTitle, color: colors.textPrimary, flexShrink: 1 },
-  rowSub: { ...type.subhead, color: colors.textSecondary },
-  separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.separator, marginLeft: 80 },
-  emptyList: { flexGrow: 1 },
 });
