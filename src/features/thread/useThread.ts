@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
+import * as Crypto from "expo-crypto";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, uploadFile } from "@/lib/api";
+import { loadThreadOutbox, saveThreadOutbox } from "./outbox-store";
 import type {
   Attachment,
   AttachmentInput,
@@ -44,6 +46,8 @@ export type OutboxItem = {
   rawBody: string; // what goes to the server (mention tokens)
   replyToId: string | null;
   files: LocalFile[];
+  /** Uploaded R2 attachments cached so a retry skips re-uploading already uploaded files. */
+  uploadedAttachments?: AttachmentInput[];
   createdAt: string;
   status: "sending" | "failed";
   error?: string;
@@ -52,6 +56,7 @@ export type OutboxItem = {
 function fromSent(m: SentMessage & { updatedAt?: string; edited?: boolean }): Message {
   return {
     id: m.id,
+    clientMessageId: m.clientMessageId ?? null,
     authorId: m.authorId,
     authorName: m.authorName,
     authorImageUrl: m.authorImageUrl ?? null,
@@ -82,11 +87,14 @@ function pickCards(m: object) {
   };
 }
 
-let localSeq = 0;
-const newLocalId = () => `local-${Date.now()}-${++localSeq}`;
+const newLocalId = () => Crypto.randomUUID();
 
-/** Match a server message arriving over realtime to an in-flight outbox bubble. */
-function findMatchingOutbox(outbox: OutboxItem[], m: Message): OutboxItem | undefined {
+/** Match a server message arriving over realtime to an outbox bubble. */
+export function findMatchingOutbox(outbox: OutboxItem[], m: Message): OutboxItem | undefined {
+  if (m.clientMessageId) {
+    const byId = outbox.find((o) => o.localId === m.clientMessageId);
+    if (byId) return byId;
+  }
   const body = m.body.trim();
   return outbox.find(
     (o) =>
@@ -119,9 +127,30 @@ export function useThread(threadId: string, focusMessageId?: string) {
   const [peerDeliveries, setPeerDeliveries] = useState<PeerReads>({});
   const [outbox, setOutbox] = useState<OutboxItem[]>([]);
   const outboxRef = useRef<OutboxItem[]>([]);
+  const updateOutbox = useCallback(
+    (updater: (prev: OutboxItem[]) => OutboxItem[]) => {
+      const next = updater(outboxRef.current);
+      outboxRef.current = next;
+      setOutbox(next);
+      saveThreadOutbox(threadId, next);
+    },
+    [threadId],
+  );
   useEffect(() => {
-    outboxRef.current = outbox;
-  }, [outbox]);
+    let cancelled = false;
+    void loadThreadOutbox(threadId).then((saved) => {
+      if (cancelled || saved.length === 0) return;
+      const merged = [
+        ...saved.filter((s) => !outboxRef.current.some((o) => o.localId === s.localId)),
+        ...outboxRef.current,
+      ];
+      outboxRef.current = merged;
+      setOutbox(merged);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [threadId]);
   // Maps a confirmed server message id back to the outbox localId it started
   // as, so the list updates that bubble in place instead of unmounting it.
   const [rowKeys, setRowKeys] = useState<Record<string, string>>({});
@@ -281,15 +310,19 @@ export function useThread(threadId: string, focusMessageId?: string) {
 
   // Replace an in-flight outbox bubble with the server's message in one batch,
   // keeping its FlatList key so the loader icon turns into a checkmark in place.
-  const settleOutbox = useCallback((m: Message, localId: string) => {
-    outboxRef.current = outboxRef.current.filter((o) => o.localId !== localId);
-    if (!messagesRef.current.some((x) => x.id === m.id)) {
-      messagesRef.current = [...messagesRef.current, m];
-    }
-    setRowKeys((prev) => (prev[m.id] === localId ? prev : { ...prev, [m.id]: localId }));
-    setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
-    setOutbox((prev) => (prev.some((o) => o.localId === localId) ? prev.filter((o) => o.localId !== localId) : prev));
-  }, []);
+  const settleOutbox = useCallback(
+    (m: Message, localId: string) => {
+      if (!messagesRef.current.some((x) => x.id === m.id)) {
+        messagesRef.current = [...messagesRef.current, m];
+      }
+      setRowKeys((prev) => (prev[m.id] === localId ? prev : { ...prev, [m.id]: localId }));
+      setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+      updateOutbox((prev) =>
+        prev.some((o) => o.localId === localId) ? prev.filter((o) => o.localId !== localId) : prev,
+      );
+    },
+    [updateOutbox],
+  );
 
   // ── Live events ────────────────────────────────────────────────────────────
   useChannel(
@@ -374,19 +407,29 @@ export function useThread(threadId: string, focusMessageId?: string) {
   const deliver = useCallback(
     async (item: OutboxItem) => {
       try {
-        const attachments: AttachmentInput[] = [];
-        for (const f of item.files) {
-          const up = await uploadFile({ uri: f.uri, name: f.name, mimeType: f.mimeType });
-          attachments.push({
-            filename: up.filename,
-            url: up.url,
-            fileSize: up.fileSize,
-            mimeType: up.mimeType,
-            ...(f.durationMs != null ? { durationMs: f.durationMs, waveform: f.waveform ?? null } : {}),
-          });
+        let attachments = item.uploadedAttachments;
+        if (!attachments) {
+          attachments = [];
+          for (const f of item.files) {
+            const up = await uploadFile({ uri: f.uri, name: f.name, mimeType: f.mimeType });
+            attachments.push({
+              filename: up.filename,
+              url: up.url,
+              fileSize: up.fileSize,
+              mimeType: up.mimeType,
+              ...(f.durationMs != null ? { durationMs: f.durationMs, waveform: f.waveform ?? null } : {}),
+            });
+          }
+          if (attachments.length > 0) {
+            const uploaded = attachments;
+            updateOutbox((prev) =>
+              prev.map((o) => (o.localId === item.localId ? { ...o, uploadedAttachments: uploaded } : o)),
+            );
+          }
         }
         const res = await api.send(threadId, {
           body: item.rawBody,
+          clientMessageId: item.localId,
           replyToId: item.replyToId,
           attachments,
         });
@@ -399,15 +442,12 @@ export function useThread(threadId: string, focusMessageId?: string) {
         }
       } catch (e) {
         const msg = e instanceof ApiError ? e.message : "Couldn't send";
-        outboxRef.current = outboxRef.current.map((o) =>
-          o.localId === item.localId ? { ...o, status: "failed", error: msg } : o,
-        );
-        setOutbox((prev) =>
+        updateOutbox((prev) =>
           prev.map((o) => (o.localId === item.localId ? { ...o, status: "failed", error: msg } : o)),
         );
       }
     },
-    [threadId, load, settleOutbox],
+    [threadId, load, settleOutbox, updateOutbox],
   );
 
   const send = useCallback(
@@ -423,15 +463,14 @@ export function useThread(threadId: string, focusMessageId?: string) {
         createdAt: new Date().toISOString(),
         status: "sending",
       };
-      outboxRef.current = [...outboxRef.current, item];
-      setOutbox((prev) => [...prev, item]);
+      updateOutbox((prev) => [...prev, item]);
       const first = input.files[0];
       bumpInboxPreview(
         text || (first ? (first.durationMs != null ? "🎤 Voice message" : `📎 ${first.name}`) : ""),
       );
       void deliver(item);
     },
-    [deliver, bumpInboxPreview],
+    [deliver, bumpInboxPreview, updateOutbox],
   );
 
   const retry = useCallback(
@@ -439,17 +478,18 @@ export function useThread(threadId: string, focusMessageId?: string) {
       const item = outboxRef.current.find((o) => o.localId === localId);
       if (!item) return;
       const next = { ...item, status: "sending" as const, error: undefined };
-      outboxRef.current = outboxRef.current.map((o) => (o.localId === localId ? next : o));
-      setOutbox((prev) => prev.map((o) => (o.localId === localId ? next : o)));
+      updateOutbox((prev) => prev.map((o) => (o.localId === localId ? next : o)));
       void deliver(next);
     },
-    [deliver],
+    [deliver, updateOutbox],
   );
 
-  const discard = useCallback((localId: string) => {
-    outboxRef.current = outboxRef.current.filter((o) => o.localId !== localId);
-    setOutbox((prev) => prev.filter((o) => o.localId !== localId));
-  }, []);
+  const discard = useCallback(
+    (localId: string) => {
+      updateOutbox((prev) => prev.filter((o) => o.localId !== localId));
+    },
+    [updateOutbox],
+  );
 
   // ── Edits, deletes, reactions, stars (optimistic) ──────────────────────────
   const edit = useCallback(async (messageId: string, body: string) => {
