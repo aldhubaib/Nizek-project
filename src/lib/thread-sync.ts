@@ -58,6 +58,37 @@ export function applyThreadChanges<T extends Row>(
   return [...byId.values()].sort(byCreatedAt);
 }
 
+/**
+ * When `/changes` says the gap is too large, drop the local window and take the
+ * server's newest page as the sole source of truth.
+ */
+export function replaceThreadMessages<T extends Row>(incoming: T[]): T[] {
+  return [...incoming].sort(byCreatedAt);
+}
+
+/**
+ * Re-insert one message after a failed delete without wiping concurrent arrivals.
+ * No-op if the id is already present.
+ */
+export function reinsertMessage<T extends Row>(local: T[], message: T): T[] {
+  if (local.some((m) => m.id === message.id)) return local;
+  return [...local, message].sort(byCreatedAt);
+}
+
+/**
+ * Catch-up decision for tests and call sites: apply a delta, or replace when
+ * the server says the gap was truncated / nothing was loaded yet.
+ */
+export function reconcileCatchUp<T extends Row>(
+  local: T[],
+  changes: { messages: T[]; deletedIds: string[]; truncated: boolean } | null,
+): { messages: T[]; replace: boolean } {
+  if (!changes || changes.truncated) {
+    return { messages: local, replace: true };
+  }
+  return { messages: applyThreadChanges(local, changes), replace: false };
+}
+
 /** Merge a page into the list without dropping what is already loaded. */
 export function mergeThreadMessages<T extends Row>(local: T[], incoming: T[]): T[] {
   if (local.length === 0) return incoming;

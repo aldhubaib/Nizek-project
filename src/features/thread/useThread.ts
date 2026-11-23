@@ -19,6 +19,8 @@ import {
   applyThreadChanges,
   firstUnreadMessageId,
   mergeThreadMessages,
+  reinsertMessage,
+  replaceThreadMessages,
   threadSyncCursor,
 } from "@/lib/thread-sync";
 import { encodeMentions, type Mentionable } from "@/lib/mentions";
@@ -237,6 +239,10 @@ export function useThread(threadId: string, focusMessageId?: string) {
   // ── Catch-up after a gap ───────────────────────────────────────────────────
   const refreshingRef = useRef(false);
   const pendingRefreshRef = useRef(false);
+  const applyPeerMeta = useCallback((meta: ThreadMeta) => {
+    setPeerReads(meta.peerReads ?? {});
+    setPeerDeliveries(meta.peerDeliveries ?? meta.peerReads ?? {});
+  }, []);
   const refreshLatest = useCallback(async () => {
     if (refreshingRef.current) {
       // Another pass is queued; it runs when the current one finishes.
@@ -249,16 +255,22 @@ export function useThread(threadId: string, focusMessageId?: string) {
         pendingRefreshRef.current = false;
         try {
           const since = threadSyncCursor(messagesRef.current);
-          let fallback = since === null;
+          let replace = since === null;
           if (since !== null) {
             const changes = await api.threadChanges(threadId, since);
-            setMessages((prev) => applyThreadChanges(prev, changes));
-            fallback = changes.truncated;
+            if (!changes.truncated) {
+              setMessages((prev) => applyThreadChanges(prev, changes));
+            }
+            replace = changes.truncated;
           }
-          if (fallback) {
-            const res = await api.thread(threadId);
-            setMeta(res.meta);
-            setMessages((prev) => mergeThreadMessages(prev, res.page.messages));
+          // Truncated/empty → replace the window. Always refresh peer receipts
+          // from thread meta so ticks stay fresh after a background gap.
+          const res = await api.thread(threadId);
+          setMeta(res.meta);
+          applyPeerMeta(res.meta);
+          if (replace) {
+            setMessages(replaceThreadMessages(res.page.messages));
+            setHasMore(res.page.hasMore);
           }
         } catch {
           // Best effort — the next event or foreground resumes it.
@@ -267,7 +279,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
     } finally {
       refreshingRef.current = false;
     }
-  }, [threadId]);
+  }, [threadId, applyPeerMeta]);
 
   // ── Read state ─────────────────────────────────────────────────────────────
   const markRead = useCallback(() => {
@@ -509,12 +521,12 @@ export function useThread(threadId: string, focusMessageId?: string) {
   }, []);
 
   const remove = useCallback(async (messageId: string, scope: "me" | "everyone") => {
-    const before = messagesRef.current;
+    const removed = messagesRef.current.find((m) => m.id === messageId);
     setMessages((prev) => prev.filter((m) => m.id !== messageId));
     try {
       await api.deleteMessage(messageId, scope);
     } catch (e) {
-      setMessages(before);
+      if (removed) setMessages((prev) => reinsertMessage(prev, removed));
       throw e;
     }
   }, []);
