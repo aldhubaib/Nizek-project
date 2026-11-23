@@ -99,9 +99,11 @@ export type ThreadMeta = {
   subtitle: string;
   avatarUrl: string | null;
   memberNames: Record<string, string>;
+  memberAvatars?: Record<string, string | null>;
   peerMemberIds: string[];
   mentionables: { id: string; name: string }[];
   peerReads: Record<string, string>;
+  peerDeliveries?: Record<string, string>;
   inactive: boolean;
   readOnly: boolean;
   replyOnly: boolean;
@@ -301,6 +303,7 @@ export type ThreadEvent =
   | { type: "message.deleted"; messageId: string }
   | { type: "reaction.updated"; messageId: string; reactions: ReactionSummary[] }
   | { type: "thread.read"; memberId: string; lastReadAt: string }
+  | { type: "thread.delivered"; memberId: string; lastDeliveredAt: string }
   | { type: "typing"; memberId: string; name?: string; channel: string };
 
 /** Centrifugo payloads on the user's own channel. */

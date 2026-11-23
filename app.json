@@ -13,6 +13,7 @@
       "supportsTablet": false,
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Nizek needs your photos to send pictures in chats.",
+        "NSPhotoLibraryAddUsageDescription": "Nizek saves photos and videos from chats to your library.",
         "NSCameraUsageDescription": "Nizek uses the camera to take photos to send in chats.",
         "NSMicrophoneUsageDescription": "Nizek uses the microphone to record voice messages.",
         "UIViewControllerBasedStatusBarAppearance": false
@@ -66,7 +67,15 @@
         }
       ],
       "expo-asset",
-      "expo-video"
+      "expo-video",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": false,
+          "savePhotosPermission": "Nizek saves photos and videos from chats to your library.",
+          "granularPermissions": []
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

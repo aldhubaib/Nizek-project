@@ -12,10 +12,12 @@ import { SystemCard } from "./SystemCard";
 import { isCardMessage } from "./cards";
 import type { HeldMessage } from "./held-message";
 
-export type MessageAction = "reply" | "copy" | "star" | "edit" | "delete";
+export type MessageAction = "reply" | "copy" | "share" | "star" | "info" | "edit" | "delete";
 export type DeleteScope = "me" | "everyone";
 
-const ROW_H = 50;
+const ROW_H = 40;
+/** Minimum width of the action menu. Expands if a label (like "Delete for everyone") needs more. */
+const MENU_MIN_W = 196;
 const GAP = 8;
 const QUICK = REACTION_EMOJIS.slice(0, 8);
 
@@ -73,13 +75,14 @@ export function MessageActions({
   const own = m?.authorId === memberId;
   const plain = m ? !isCardMessage(m) : false;
   const hasText = Boolean(m?.body.trim());
+  const canShare = Boolean(m && (hasText || m.attachments.length > 0 || !plain));
   const fresh = m ? openedAt - new Date(m.createdAt).getTime() <= DELETE_FOR_EVERYONE_MS : false;
   const forEveryone = Boolean(own && fresh);
 
   const rows =
     page === "delete"
       ? (forEveryone ? 1 : 0) + 2
-      : (canReply ? 1 : 0) + (hasText ? 1 : 0) + 1 + (own && plain && hasText ? 1 : 0) + 1;
+      : (canReply ? 1 : 0) + (hasText ? 1 : 0) + (canShare ? 1 : 0) + 1 + (own ? 1 : 0) + (own && plain && hasText ? 1 : 0) + 1;
   const emojiH = grid ? 232 : 52;
   const menuH = rows * ROW_H + 8;
 
@@ -117,7 +120,9 @@ export function MessageActions({
       : [
           canReply ? "Reply" : "",
           hasText ? "Copy" : "",
+          canShare ? "Share" : "",
           m?.important ? "Unstar" : "Star",
+          own ? "Info" : "",
           own && plain && hasText ? "Edit" : "",
           "Delete",
         ].filter((label) => label.length > 0);
@@ -155,7 +160,7 @@ export function MessageActions({
                   const h = Math.round(e.nativeEvent.layout.height);
                   setBubbleH((cur) => (cur === h ? cur : h));
                 }}
-                style={bubbleH != null && clip ? { transform: [{ translateY: -(contentH - shownH) }] } : undefined}
+                style={bubbleH != null && clip ? styles.clippedInner : undefined}
               >
               {target.kind === "bubble" ? (
                 <MessageBubble
@@ -221,11 +226,13 @@ export function MessageActions({
                   <>
                     {canReply ? <MenuRow icon="arrow-undo-outline" label="Reply" onPress={() => onAction("reply")} /> : null}
                     {hasText ? <MenuRow icon="copy-outline" label="Copy" onPress={() => onAction("copy")} /> : null}
+                    {canShare ? <MenuRow icon="share-outline" label="Share" onPress={() => onAction("share")} /> : null}
                     <MenuRow
                       icon={m.important ? "star" : "star-outline"}
                       label={m.important ? "Unstar" : "Star"}
                       onPress={() => onAction("star")}
                     />
+                    {own ? <MenuRow icon="information-circle-outline" label="Info" onPress={() => onAction("info")} /> : null}
                     {own && plain && hasText ? <MenuRow icon="pencil-outline" label="Edit" onPress={() => onAction("edit")} /> : null}
                     <MenuRow icon="trash-outline" label="Delete" destructive onPress={() => setPage("delete")} />
                   </>
@@ -251,7 +258,7 @@ export function MessageActions({
 /** Wide enough for the longest label, plus a little air past the icon and the word. */
 function menuWidth(labels: string[]) {
   const longest = labels.reduce((n, label) => Math.max(n, label.length), 0);
-  return 32 + 24 + 14 + Math.ceil(longest * 10) + 10;
+  return Math.max(MENU_MIN_W, 32 + 24 + 14 + Math.ceil(longest * 10) + 16);
 }
 
 function clampX(x: number, width: number, screenW: number) {
@@ -307,6 +314,7 @@ const styles = StyleSheet.create({
   fill: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   backdrop: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   preview: { position: "absolute" },
+  clippedInner: { position: "absolute", left: 0, right: 0, bottom: 0 },
   emojiDock: { position: "absolute", gap: space.xs },
   emojiPill: {
     flexDirection: "row",

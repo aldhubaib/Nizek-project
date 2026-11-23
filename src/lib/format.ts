@@ -19,6 +19,16 @@ export function formatBubbleTime(iso: string): string {
   return Number.isNaN(d.getTime()) ? "" : format(d, "h:mm a");
 }
 
+/** Timestamp in Message Info rows: "today 2:54 PM", "yesterday 4:10 PM", "Nov 20, 2:54 PM". */
+export function formatReceiptTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const time = format(d, "h:mm a");
+  if (isToday(d)) return `today ${time}`;
+  if (isYesterday(d)) return `yesterday ${time}`;
+  return `${format(d, isThisYear(d) ? "MMM d" : "MMM d, yyyy")}, ${time}`;
+}
+
 /** Centered day chips: "Today", "Yesterday", "Tuesday", "Nov 2, 2026". */
 export function formatDayChip(iso: string): string {
   const d = new Date(iso);

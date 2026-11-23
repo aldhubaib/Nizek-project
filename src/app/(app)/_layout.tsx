@@ -72,6 +72,7 @@ export default function AppLayout() {
                 }}
               />
               <Stack.Screen name="search" options={{ animation: "slide_from_right" }} />
+              <Stack.Screen name="share" options={{ animation: "slide_from_bottom" }} />
             </Stack>
           </VoicePlaybackProvider>
         </PushProvider>

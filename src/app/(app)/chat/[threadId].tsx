@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -10,9 +10,7 @@ import {
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
-  type ScrollViewProps,
 } from "react-native";
-import { KeyboardChatScrollView } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { GlassView } from "expo-glass-effect";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -35,15 +33,23 @@ import { KeyboardDock } from "@/features/thread/KeyboardDock";
 import { ChatHeader, DockShade, HEADER_ROW } from "@/features/thread/ChatHeader";
 import { MatchBar, useChatSearch } from "@/features/thread/ThreadSearch";
 import { MessageActions, type DeleteScope, type MessageAction } from "@/features/thread/MessageActions";
+import { MessageInfoModal } from "@/features/thread/MessageInfoModal";
 import type { HeldMessage } from "@/features/thread/held-message";
 import { ImageViewer, VideoViewer } from "@/features/thread/Attachments";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
+import { Sheet, SheetItem, SheetSeparator } from "@/components/Sheet";
 import { liquidGlass } from "@/components/liquid-glass";
 import { useIsClient } from "@/features/session/me";
+import { formatCardShareText, shareAttachment, shareText } from "@/features/share/export";
+import { useStagedShareDraft } from "@/features/share/draft-handoff";
+import { isVideoAttachment } from "@/features/thread/cards";
+import { isVoiceAttachment } from "@/features/voice/VoiceMessage";
 
 /** Height of the floating capsule, so the last message and the jump button clear it. */
 const COMPOSER_PILL = 48;
 const VIEWABILITY = { itemVisiblePercentThreshold: 30 };
+const NOOP = () => {};
+const rowKeyOf = (it: ListItem) => (it.type === "message" ? it.rowKey : it.key);
 
 function dayLabel(item: ListItem): string {
   if (item.type === "day") return item.label;
@@ -59,22 +65,24 @@ export default function ChatScreen() {
   }>();
   const messageId = Array.isArray(messageParam) ? messageParam[0] : messageParam;
   const insets = useSafeAreaInsets();
-  // The list fills the screen. This is the part of the keyboard the capsule
-  // was already floating above, so the messages only move the rest of the way.
-  const keyboardOffset = Math.max(insets.bottom - space.sm, 0);
-  const renderScrollComponent = useCallback(
-    (props: ScrollViewProps) => (
-      <KeyboardChatScrollView {...props} inverted keyboardLiftBehavior="always" offset={keyboardOffset} />
-    ),
-    [keyboardOffset],
-  );
+  // The list is translated by the same amount as the composer, so its bottom
+  // edge stays on the composer and never sits under the keyboard.
+  const [composerHeight, setComposerHeight] = useState(COMPOSER_PILL);
+  const onComposerHeight = useCallback((h: number) => {
+    const next = Math.max(COMPOSER_PILL, Math.round(h));
+    setComposerHeight((prev) => (prev === next ? prev : next));
+  }, []);
   const router = useRouter();
   const queryClient = useQueryClient();
   const inboxUnread = useInboxUnreadTotal();
   const isClient = useIsClient();
   const t = useThread(threadId, messageId);
+  const incomingDraft = useStagedShareDraft(threadId);
 
   const listRef = useRef<FlatList<ListItem>>(null);
+  // At the latest message. A send snaps there; it does not glide.
+  const stickRef = useRef(!messageId);
+  const forceSnap = useRef(false);
   const scrolledTo = useRef<string | null>(null);
   // Composer context (reply / edit) is per thread; a different thread starts clean.
   const [modeState, setModeState] = useState<{ threadId: string; mode: ComposerMode }>({
@@ -84,6 +92,8 @@ export default function ChatScreen() {
   const mode: ComposerMode = modeState.threadId === threadId ? modeState.mode : { kind: "new", replyTo: null };
   const setMode = useCallback((m: ComposerMode) => setModeState({ threadId, mode: m }), [threadId]);
   const [actionTarget, setActionTarget] = useState<HeldMessage | null>(null);
+  const [infoMessageId, setInfoMessageId] = useState<string | null>(null);
+  const [sharePicker, setSharePicker] = useState<{ text: string; attachments: Attachment[] } | null>(null);
   const [openedAt, setOpenedAt] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const [viewerImage, setViewerImage] = useState<Attachment | null>(null);
@@ -120,14 +130,16 @@ export default function ChatScreen() {
       buildItems({
         messages: t.messages,
         outbox: t.outbox,
+        rowKeys: t.rowKeys,
         memberId: t.memberId,
         isGroup,
         peerReads: t.peerReads,
+        peerDeliveries: t.peerDeliveries,
         peerCount: t.meta?.peerMemberIds.length ?? 0,
         memberNames: t.meta?.memberNames ?? {},
         unreadMarker: t.unreadMarker,
       }),
-    [t.messages, t.outbox, t.memberId, isGroup, t.peerReads, t.meta, t.unreadMarker],
+    [t.messages, t.outbox, t.rowKeys, t.memberId, isGroup, t.peerReads, t.peerDeliveries, t.meta, t.unreadMarker],
   );
 
   const typingNames = useMemo(
@@ -172,6 +184,7 @@ export default function ChatScreen() {
   const onScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const y = e.nativeEvent.contentOffset.y;
+      stickRef.current = y < 48;
       const away = y > 240;
       setAwayFromBottom((prev) => (prev === away ? prev : away));
       if (!away && t.newBelow > 0) t.clearNewBelow();
@@ -196,6 +209,17 @@ export default function ChatScreen() {
   const onMomentumScrollEnd = useCallback(() => {
     dragging.current = false;
   }, []);
+
+  const newestKey = items[0] ? rowKeyOf(items[0]) : "";
+  useLayoutEffect(() => {
+    const should = forceSnap.current || stickRef.current;
+    forceSnap.current = false;
+    if (!should || !newestKey) return;
+    const snap = () => listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    snap();
+    const frame = requestAnimationFrame(snap);
+    return () => cancelAnimationFrame(frame);
+  }, [newestKey]);
 
   const scrollToBottom = useCallback(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
@@ -282,6 +306,27 @@ export default function ChatScreen() {
     setTimeout(() => setToast((cur) => (cur === text ? null : cur)), 1600);
   }, []);
 
+  const exportAttachment = useCallback(
+    (attachment: Attachment) => {
+      setToast("Preparing share…");
+      void shareAttachment(attachment)
+        .then(
+          () => setToast((cur) => (cur === "Preparing share…" ? null : cur)),
+          (e: unknown) => {
+            setToast((cur) => (cur === "Preparing share…" ? null : cur));
+            Alert.alert("Couldn't share", e instanceof Error ? e.message : "Please try again.");
+          },
+        );
+    },
+    [],
+  );
+
+  const exportText = useCallback((text: string) => {
+    void shareText(text).catch((e: unknown) => {
+      Alert.alert("Couldn't share", e instanceof Error ? e.message : "Please try again.");
+    });
+  }, []);
+
   /** Swipe-to-reply and the "Reply" action both land here. */
   const startReply = useCallback(
     (m: Message) => {
@@ -307,8 +352,24 @@ export default function ChatScreen() {
           );
           break;
         }
+        case "share": {
+          const card = isCardMessage(m) ? cardFor(m, { memberId: t.memberId, isClient }) : null;
+          const text = card ? formatCardShareText(m, card) : m.body.trim();
+          const attachments = m.attachments;
+          if (attachments.length === 0) {
+            if (text) exportText(text);
+          } else if (attachments.length === 1 && !text) {
+            exportAttachment(attachments[0]);
+          } else {
+            setSharePicker({ text, attachments });
+          }
+          break;
+        }
         case "star":
           void t.toggleImportant(m.id);
+          break;
+        case "info":
+          setInfoMessageId(m.id);
           break;
         case "edit":
           setMode({ kind: "edit", message: m });
@@ -317,7 +378,7 @@ export default function ChatScreen() {
           break;
       }
     },
-    [actionTarget, t, setMode, showCopied],
+    [actionTarget, t, isClient, setMode, showCopied, exportText, exportAttachment],
   );
 
   const deleteHeld = useCallback(
@@ -441,27 +502,41 @@ export default function ChatScreen() {
             mentions: [],
             important: false,
           };
+          const bubble = (
+            <MessageBubble
+              message={fake}
+              outgoing
+              showAuthor={false}
+              tail={item.tail}
+              replyTo={o.replyToId ? (t.byId.get(o.replyToId) ?? null) : null}
+              receipt={o.status === "failed" ? "failed" : "pending"}
+              seenBy={null}
+              memberId={t.memberId}
+              onLongPress={() => onPendingPress(o.localId, o.status === "failed", o.error)}
+              onPressReply={jumpToMessage}
+              onPressReaction={NOOP}
+              onOpenImage={setViewerImage}
+              onOpenVideo={setViewerVideo}
+              find={searchQuery}
+              active={false}
+            />
+          );
+          if (o.status === "failed") {
+            return (
+              <Pressable onPress={() => onPendingPress(o.localId, true, o.error)}>
+                {bubble}
+                <Text style={styles.failedText}>Not sent · tap for options</Text>
+              </Pressable>
+            );
+          }
+          // Same wrapper tree as `case "message"` so settling from pending to
+          // sent updates the receipt icon in place without unmounting the bubble.
           return (
-            <Pressable onPress={() => onPendingPress(o.localId, o.status === "failed", o.error)}>
-              <MessageBubble
-                message={fake}
-                outgoing
-                showAuthor={false}
-                tail={item.tail}
-                replyTo={o.replyToId ? (t.byId.get(o.replyToId) ?? null) : null}
-                receipt={o.status === "failed" ? "failed" : "pending"}
-                seenBy={null}
-                memberId={t.memberId}
-                onLongPress={() => onPendingPress(o.localId, o.status === "failed", o.error)}
-                onPressReply={jumpToMessage}
-                onPressReaction={() => {}}
-                onOpenImage={setViewerImage}
-                onOpenVideo={setViewerVideo}
-                find={searchQuery}
-                active={false}
-              />
-              {o.status === "failed" ? <Text style={styles.failedText}>Not sent · tap for options</Text> : null}
-            </Pressable>
+            <View>
+              <SwipeToReply enabled={false} onReply={NOOP}>
+                {bubble}
+              </SwipeToReply>
+            </View>
           );
         }
         case "message":
@@ -470,7 +545,11 @@ export default function ChatScreen() {
           const highlighted = highlightId === m.id;
           return (
             <View style={highlighted ? styles.highlight : undefined}>
-              <SwipeToReply enabled={canReply} onReply={() => startReply(m)}>
+              <SwipeToReply
+                enabled={canReply}
+                onReply={() => startReply(m)}
+                onSwipeLeft={item.outgoing ? () => setInfoMessageId(m.id) : undefined}
+              >
                 <MessageBubble
                   message={m}
                   outgoing={item.outgoing}
@@ -514,11 +593,13 @@ export default function ChatScreen() {
           />
         ) : (
           <View style={styles.listWrap}>
+            <KeyboardDock closed={0} opened={insets.bottom - space.sm} style={styles.listLift}>
             <FlatList
               ref={listRef}
+              style={styles.list}
               data={items}
               inverted
-              keyExtractor={(it) => it.key}
+              keyExtractor={rowKeyOf}
               renderItem={renderItem}
               onEndReached={() => void t.loadOlder()}
               onEndReachedThreshold={0.6}
@@ -557,26 +638,26 @@ export default function ChatScreen() {
                 items.length === 0
                   ? styles.emptyList
                   : [styles.listContent, {
-                      paddingTop: space.sm + COMPOSER_PILL + insets.bottom,
+                      paddingTop: space.sm + composerHeight + insets.bottom,
                       paddingBottom: insets.top + HEADER_ROW,
                     }]
               }
-              renderScrollComponent={renderScrollComponent}
               automaticallyAdjustKeyboardInsets={false}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
-              // Keep the view still while older pages load above; follow new
-              // messages when already (nearly) at the bottom.
-              maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 120 }}
+              // Keep the view still while older pages load. New messages snap
+              // into place above; a slow animated scroll reads as a linear slide.
+              maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
               removeClippedSubviews={Platform.OS === "android"}
               initialNumToRender={20}
               maxToRenderPerBatch={12}
               windowSize={9}
             />
+            </KeyboardDock>
 
             <KeyboardDock
-              closed={-(insets.bottom + COMPOSER_PILL + space.sm)}
-              opened={-(COMPOSER_PILL + space.sm * 2)}
+              closed={-(insets.bottom + composerHeight + space.sm)}
+              opened={-(composerHeight + space.sm * 2)}
               style={styles.fabDock}
               pointerEvents={showJump ? "box-none" : "none"}
             >
@@ -609,10 +690,13 @@ export default function ChatScreen() {
             meta={t.meta}
             mode={mode}
             memberId={t.memberId}
+            incomingDraft={incomingDraft}
+            onHeight={onComposerHeight}
             onCancelMode={() => setMode({ kind: "new", replyTo: null })}
             onSend={({ text, mentions, files }) => {
+              stickRef.current = true;
+              forceSnap.current = true;
               t.send({ text, mentions, files, replyToId: mode.kind === "new" ? (mode.replyTo?.id ?? null) : null });
-              requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }));
             }}
             onSaveEdit={t.edit}
             onTyping={t.notifyTyping}
@@ -661,6 +745,23 @@ export default function ChatScreen() {
         onAction={runAction}
         onDelete={deleteHeld}
       />
+
+      {(() => {
+        const infoMsg = infoMessageId ? (t.byId.get(infoMessageId) ?? null) : null;
+        return (
+          <MessageInfoModal
+            message={infoMsg}
+            replyTo={infoMsg?.replyToId ? (t.byId.get(infoMsg.replyToId) ?? null) : null}
+            memberId={t.memberId}
+            peerMemberIds={t.meta?.peerMemberIds ?? []}
+            memberNames={t.meta?.memberNames ?? {}}
+            memberAvatars={t.meta?.memberAvatars ?? {}}
+            peerReads={t.peerReads}
+            peerDeliveries={t.peerDeliveries}
+            onClose={() => setInfoMessageId(null)}
+          />
+        );
+      })()}
       {toast ? (
         <View pointerEvents="none" style={styles.toastWrap}>
           <View style={styles.toast}>
@@ -670,6 +771,41 @@ export default function ChatScreen() {
       ) : null}
       <ImageViewer image={viewerImage} onClose={() => setViewerImage(null)} />
       <VideoViewer video={viewerVideo} onClose={() => setViewerVideo(null)} />
+      <Sheet visible={Boolean(sharePicker)} onClose={() => setSharePicker(null)}>
+        {sharePicker?.text ? (
+          <>
+            <SheetItem
+              icon="chatbubble-outline"
+              label="Share message text"
+              onPress={() => {
+                const text = sharePicker.text;
+                setSharePicker(null);
+                exportText(text);
+              }}
+            />
+            {sharePicker.attachments.length > 0 ? <SheetSeparator /> : null}
+          </>
+        ) : null}
+        {sharePicker?.attachments.map((att) => (
+          <SheetItem
+            key={att.id}
+            icon={
+              att.isImage
+                ? "image-outline"
+                : isVideoAttachment(att)
+                  ? "videocam-outline"
+                  : isVoiceAttachment(att)
+                    ? "mic-outline"
+                    : "document-text-outline"
+            }
+            label={att.name || (att.isImage ? "Photo" : isVideoAttachment(att) ? "Video" : "File")}
+            onPress={() => {
+              setSharePicker(null);
+              exportAttachment(att);
+            }}
+          />
+        ))}
+      </Sheet>
     </View>
   );
 }
@@ -698,6 +834,8 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.chatWallpaper },
   body: { flex: 1 },
   listWrap: { flex: 1 },
+  listLift: { flex: 1 },
+  list: { flex: 1 },
   listContent: { paddingVertical: space.sm },
   emptyList: { flexGrow: 1 },
   emptyInverted: { flex: 1, transform: [{ scaleY: -1 }] },

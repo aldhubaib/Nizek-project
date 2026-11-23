@@ -103,6 +103,9 @@ export function useInbox() {
         }
         const fromMe = ev.authorId === memberId;
         const viewing = getActiveThread() === ev.threadId;
+        if (!fromMe && !viewing) {
+          void api.markDelivered(ev.threadId).catch(() => {});
+        }
         patch((threads) =>
           sortThreads(
             threads.map((t) =>

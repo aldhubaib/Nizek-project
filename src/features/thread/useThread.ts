@@ -12,7 +12,7 @@ import type {
   ThreadEvent,
   ThreadMeta,
 } from "@/lib/types";
-import { applyPeerRead, type PeerReads } from "@/lib/read-receipts";
+import { applyPeerDelivery, applyPeerRead, type PeerReads } from "@/lib/read-receipts";
 import {
   applyThreadChanges,
   firstUnreadMessageId,
@@ -82,6 +82,18 @@ function pickCards(m: object) {
 let localSeq = 0;
 const newLocalId = () => `local-${Date.now()}-${++localSeq}`;
 
+/** Match a server message arriving over realtime to an in-flight outbox bubble. */
+function findMatchingOutbox(outbox: OutboxItem[], m: Message): OutboxItem | undefined {
+  const body = m.body.trim();
+  return outbox.find(
+    (o) =>
+      o.status === "sending" &&
+      (o.body === body || o.rawBody === body) &&
+      (o.replyToId ?? null) === (m.replyToId ?? null) &&
+      o.files.length === m.attachments.length,
+  );
+}
+
 export function useThread(threadId: string, focusMessageId?: string) {
   const rt = useRealtime();
   const memberId = rt?.memberId ?? "";
@@ -101,7 +113,15 @@ export function useThread(threadId: string, focusMessageId?: string) {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [peerReads, setPeerReads] = useState<PeerReads>({});
+  const [peerDeliveries, setPeerDeliveries] = useState<PeerReads>({});
   const [outbox, setOutbox] = useState<OutboxItem[]>([]);
+  const outboxRef = useRef<OutboxItem[]>([]);
+  useEffect(() => {
+    outboxRef.current = outbox;
+  }, [outbox]);
+  // Maps a confirmed server message id back to the outbox localId it started
+  // as, so the list updates that bubble in place instead of unmounting it.
+  const [rowKeys, setRowKeys] = useState<Record<string, string>>({});
   /** Frozen at open so the "N unread messages" chip does not jump around. */
   const [unreadMarker, setUnreadMarker] = useState<{ firstId: string; count: number } | null>(null);
   const [newBelow, setNewBelow] = useState(0);
@@ -117,6 +137,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
         if (seq !== loadSeq.current) return;
         setMeta(res.meta);
         setPeerReads(res.meta.peerReads ?? {});
+        setPeerDeliveries(res.meta.peerDeliveries ?? res.meta.peerReads ?? {});
         setMessages(res.page.messages);
         setHasMore(res.page.hasMore);
         const stay = Boolean(around && res.page.hasMoreNewer);
@@ -255,6 +276,18 @@ export function useThread(threadId: string, focusMessageId?: string) {
     };
   }, [markRead, refreshLatest]);
 
+  // Replace an in-flight outbox bubble with the server's message in one batch,
+  // keeping its FlatList key so the loader icon turns into a checkmark in place.
+  const settleOutbox = useCallback((m: Message, localId: string) => {
+    outboxRef.current = outboxRef.current.filter((o) => o.localId !== localId);
+    if (!messagesRef.current.some((x) => x.id === m.id)) {
+      messagesRef.current = [...messagesRef.current, m];
+    }
+    setRowKeys((prev) => (prev[m.id] === localId ? prev : { ...prev, [m.id]: localId }));
+    setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+    setOutbox((prev) => (prev.some((o) => o.localId === localId) ? prev.filter((o) => o.localId !== localId) : prev));
+  }, []);
+
   // ── Live events ────────────────────────────────────────────────────────────
   useChannel(
     meta?.channel ?? null,
@@ -268,10 +301,20 @@ export function useThread(threadId: string, focusMessageId?: string) {
             if (m.authorId !== memberId) setNewBelow((n) => n + 1);
             break;
           }
+          if (messagesRef.current.some((x) => x.id === m.id)) break;
           if (m.authorId !== memberId) {
             requestMarkRead();
             setNewBelow((n) => n + 1);
+          } else {
+            // Realtime often beats the HTTP send response; settle the outbox
+            // bubble here so the thread never shows both at once.
+            const match = findMatchingOutbox(outboxRef.current, m);
+            if (match) {
+              settleOutbox(m, match.localId);
+              break;
+            }
           }
+          messagesRef.current = [...messagesRef.current, m];
           setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
           break;
         }
@@ -293,6 +336,12 @@ export function useThread(threadId: string, focusMessageId?: string) {
         case "thread.read":
           if (ev.memberId && ev.memberId !== memberId && ev.lastReadAt) {
             setPeerReads((prev) => applyPeerRead(prev, ev.memberId, ev.lastReadAt));
+            setPeerDeliveries((prev) => applyPeerDelivery(prev, ev.memberId, ev.lastReadAt));
+          }
+          break;
+        case "thread.delivered":
+          if (ev.memberId && ev.memberId !== memberId && ev.lastDeliveredAt) {
+            setPeerDeliveries((prev) => applyPeerDelivery(prev, ev.memberId, ev.lastDeliveredAt));
           }
           break;
         default:
@@ -338,8 +387,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
           attachments,
         });
         const m = fromSent(res.message);
-        setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
-        setOutbox((prev) => prev.filter((o) => o.localId !== item.localId));
+        settleOutbox(m, item.localId);
         if (anchoredRef.current) {
           anchoredRef.current = false;
           setAnchored(false);
@@ -347,12 +395,15 @@ export function useThread(threadId: string, focusMessageId?: string) {
         }
       } catch (e) {
         const msg = e instanceof ApiError ? e.message : "Couldn't send";
+        outboxRef.current = outboxRef.current.map((o) =>
+          o.localId === item.localId ? { ...o, status: "failed", error: msg } : o,
+        );
         setOutbox((prev) =>
           prev.map((o) => (o.localId === item.localId ? { ...o, status: "failed", error: msg } : o)),
         );
       }
     },
-    [threadId, load],
+    [threadId, load, settleOutbox],
   );
 
   const send = useCallback(
@@ -368,6 +419,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
         createdAt: new Date().toISOString(),
         status: "sending",
       };
+      outboxRef.current = [...outboxRef.current, item];
       setOutbox((prev) => [...prev, item]);
       bumpInboxPreview(text || (input.files[0] ? `📎 ${input.files[0].name}` : ""));
       void deliver(item);
@@ -377,16 +429,18 @@ export function useThread(threadId: string, focusMessageId?: string) {
 
   const retry = useCallback(
     (localId: string) => {
-      const item = outbox.find((o) => o.localId === localId);
+      const item = outboxRef.current.find((o) => o.localId === localId);
       if (!item) return;
       const next = { ...item, status: "sending" as const, error: undefined };
+      outboxRef.current = outboxRef.current.map((o) => (o.localId === localId ? next : o));
       setOutbox((prev) => prev.map((o) => (o.localId === localId ? next : o)));
       void deliver(next);
     },
-    [outbox, deliver],
+    [deliver],
   );
 
   const discard = useCallback((localId: string) => {
+    outboxRef.current = outboxRef.current.filter((o) => o.localId !== localId);
     setOutbox((prev) => prev.filter((o) => o.localId !== localId));
   }, []);
 
@@ -467,12 +521,14 @@ export function useThread(threadId: string, focusMessageId?: string) {
     messages,
     byId,
     outbox,
+    rowKeys,
     hasMore,
     anchored,
     loading,
     loadingOlder,
     error,
     peerReads,
+    peerDeliveries,
     unreadMarker,
     newBelow,
     clearNewBelow: () => setNewBelow(0),

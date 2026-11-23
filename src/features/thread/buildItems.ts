@@ -9,6 +9,8 @@ export type ListItem =
   | {
       type: "message";
       key: string;
+      /** Stable FlatList key (stays on the outbox localId when a send settles). */
+      rowKey: string;
       message: Message;
       outgoing: boolean;
       showAuthor: boolean;
@@ -33,14 +35,16 @@ export type ListItem =
 export function buildItems(input: {
   messages: Message[];
   outbox: OutboxItem[];
+  rowKeys?: Record<string, string>;
   memberId: string;
   isGroup: boolean;
   peerReads: PeerReads;
+  peerDeliveries: PeerReads;
   peerCount: number;
   memberNames: Record<string, string>;
   unreadMarker: { firstId: string; count: number } | null;
 }): ListItem[] {
-  const { messages, outbox, memberId, isGroup, peerReads, peerCount, memberNames, unreadMarker } = input;
+  const { messages, outbox, rowKeys, memberId, isGroup, peerReads, peerDeliveries, peerCount, memberNames, unreadMarker } = input;
   const rows: ListItem[] = [];
   const seenById = isGroup ? seenByMessageId(messages, peerReads, memberId) : null;
 
@@ -74,13 +78,14 @@ export function buildItems(input: {
     let receipt: ReceiptState | null = null;
     let seenBy: string | null = null;
     if (outgoing) {
-      receipt = receiptFor(peerReads, m.createdAt, peerCount);
+      receipt = receiptFor(peerReads, peerDeliveries, m.createdAt, peerCount);
       if (seenById === m.id) seenBy = seenByLabel(readersOf(peerReads, m.createdAt), memberNames);
     }
 
     rows.push({
       type: "message",
       key: m.id,
+      rowKey: rowKeys?.[m.id] ?? m.id,
       message: m,
       outgoing,
       showAuthor: isGroup && !outgoing && newRun,

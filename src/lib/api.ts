@@ -96,6 +96,8 @@ export const api = {
       `/api/mobile/threads/${enc(threadId)}/read`,
       { method: "POST" },
     ),
+  markDelivered: (threadId: string) =>
+    request<{ ok: true }>(`/api/mobile/threads/${enc(threadId)}/delivered`, { method: "POST" }),
   markUnread: (threadId: string) =>
     request<{ ok: true }>(`/api/mobile/threads/${enc(threadId)}/unread`, { method: "POST" }),
   typing: (threadId: string) =>
