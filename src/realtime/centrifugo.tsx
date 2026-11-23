@@ -40,7 +40,6 @@ export type RealtimeContextValue = {
   connected: boolean;
   memberId: string;
   subscribe: (channel: string, onMessage: MessageHandler, onReconnect?: ReconnectHandler) => () => void;
-  publish: (channel: string, data: unknown) => void;
 };
 
 const RealtimeContext = createContext<RealtimeContextValue | null>(null);
@@ -237,20 +236,9 @@ export function RealtimeProvider({
     [ensureSub],
   );
 
-  const publish = useCallback((channel: string, data: unknown) => {
-    const client = clientRef.current;
-    if (!client) return;
-    const sub = client.getSubscription(channel);
-    if (sub && sub.state === "subscribed") {
-      sub.publish(data).catch(() => client.publish(channel, data).catch(() => {}));
-      return;
-    }
-    client.publish(channel, data).catch(() => {});
-  }, []);
-
   const value = useMemo<RealtimeContextValue>(
-    () => ({ enabled: Boolean(wsUrl), connected, memberId, subscribe, publish }),
-    [wsUrl, connected, memberId, subscribe, publish],
+    () => ({ enabled: Boolean(wsUrl), connected, memberId, subscribe }),
+    [wsUrl, connected, memberId, subscribe],
   );
 
   return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;
@@ -340,9 +328,8 @@ export function useTyping(
     const now = Date.now();
     if (now - lastSentRef.current < 1500) return;
     lastSentRef.current = now;
-    rt?.publish(channel, { type: "typing", memberId: rt.memberId, channel });
     void sendTyping().catch(() => {});
-  }, [rt, channel, sendTyping]);
+  }, [channel, sendTyping]);
 
   return { typing: Object.keys(typingMap), notifyTyping };
 }
