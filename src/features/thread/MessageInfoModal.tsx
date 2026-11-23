@@ -124,8 +124,7 @@ export function MessageInfoModal({
                   onLongPress={NOOP}
                   onPressReply={NOOP}
                   onPressReaction={NOOP}
-                  onOpenImage={NOOP}
-                  onOpenVideo={NOOP}
+                  onOpenMedia={NOOP}
                 />
               </View>
             </View>

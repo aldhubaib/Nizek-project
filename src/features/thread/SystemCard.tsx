@@ -37,8 +37,7 @@ export const SystemCard = memo(function SystemCard({
   memberId,
   onLongPress,
   onPressReaction,
-  onOpenImage,
-  onOpenVideo,
+  onOpenMedia,
 }: Props) {
   const open = card.path ? () => void openPanel(card.path!) : undefined;
   const { width: screenWidth } = useWindowDimensions();
@@ -134,8 +133,8 @@ export const SystemCard = memo(function SystemCard({
               attachments={card.attachments}
               outgoing={false}
               width={innerWidth}
-              onOpenImage={onOpenImage}
-              onOpenVideo={onOpenVideo}
+              onOpenMedia={(media, index) => onOpenMedia({ media, index, message: m })}
+              onLongPress={hold}
             />
           </View>
         ) : null}

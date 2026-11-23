@@ -178,8 +178,7 @@ export function MessageActions({
                   onLongPress={() => {}}
                   onPressReply={() => {}}
                   onPressReaction={() => {}}
-                  onOpenImage={() => {}}
-                  onOpenVideo={() => {}}
+                  onOpenMedia={() => {}}
                 />
               ) : (
                 <SystemCard
@@ -188,8 +187,7 @@ export function MessageActions({
                   memberId={memberId}
                   onLongPress={() => {}}
                   onPressReaction={() => {}}
-                  onOpenImage={() => {}}
-                  onOpenVideo={() => {}}
+                  onOpenMedia={() => {}}
                 />
               )}
               </View>

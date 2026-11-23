@@ -1,3 +1,4 @@
+import { File } from "expo-file-system";
 import { API_URL } from "./config";
 import { sessionCookie } from "./auth-client";
 import type {
@@ -190,14 +191,24 @@ export async function uploadFile(file: {
   name: string;
   mimeType: string | null;
 }): Promise<UploadedFile> {
+  const localFile = new File(file.uri);
+  // A missing local file makes fetch fail exactly like a dead network, so
+  // check it first and say which one it is.
+  if (file.uri.startsWith("file://") && !localFile.exists) {
+    throw new ApiError(0, `${file.name} is no longer on this phone. Attach it again.`);
+  }
   const cookie = await sessionCookie();
   const form = new FormData();
-  // React Native's FormData accepts a { uri, name, type } object for files.
-  form.append("file", {
-    uri: file.uri,
-    name: file.name,
-    type: file.mimeType ?? "application/octet-stream",
-  } as unknown as Blob);
+  // Expo SDK 58's fetch serializes FormData parts with `bytes()` (like
+  // `expo-file-system`'s File) and rejects the legacy RN `{ uri }` object.
+  form.append(
+    "file",
+    {
+      name: file.name,
+      type: file.mimeType ?? (localFile.type || "application/octet-stream"),
+      bytes: () => localFile.bytes(),
+    } as unknown as Blob,
+  );
 
   let res: Response;
   try {
@@ -207,12 +218,15 @@ export async function uploadFile(file: {
       body: form,
       credentials: "omit",
     });
-  } catch {
-    throw new ApiError(0, "Upload failed. Check your connection.");
+  } catch (err) {
+    const reason = err instanceof Error && err.message ? ` (${err.message})` : "";
+    console.warn(`[upload] ${API_URL}/api/upload failed for ${file.uri}${reason}`);
+    throw new ApiError(0, `Upload failed: can't reach ${API_URL}${reason}.`);
   }
   const data = (await res.json().catch(() => ({}))) as Partial<UploadedFile> & { error?: string };
   if (!res.ok || !data.url) {
-    throw new ApiError(res.status, data.error ?? "Upload failed");
+    console.warn(`[upload] ${API_URL}/api/upload -> ${res.status} ${data.error ?? ""}`);
+    throw new ApiError(res.status, `Upload failed (${res.status}): ${data.error ?? "server error"}`);
   }
   return {
     url: data.url,

@@ -1,5 +1,5 @@
 import { memo, useRef, useState, type ElementRef, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { Message } from "@/lib/types";
 import type { ReceiptState } from "@/lib/read-receipts";
@@ -75,14 +75,16 @@ export const MessageBubble = memo(function MessageBubble({
   onLongPress,
   onPressReply,
   onPressReaction,
-  onOpenImage,
-  onOpenVideo,
+  onOpenMedia,
   find: findProp = "",
   active = false,
   forceExpanded = false,
 }: BubbleProps) {
   const hasText = m.body.trim().length > 0;
-  const imageOnly = !hasText && m.attachments.length > 0 && m.attachments.every((a) => a.isImage);
+  const imageOnly = !hasText && m.attachments.length > 0 && m.attachments.every((a) => a.isImage || isVideoAttachment(a));
+  const { width: screenW } = useWindowDimensions();
+  // Bubble cap (82 %) minus its padding and, in groups, the avatar column.
+  const mediaWidth = Math.round(screenW * 0.82) - 18 - (gutter ? AVATAR + 8 : 0);
   const authorTint = memberColor(m.authorId);
   const link = hasText ? firstUrl(m.body) : null;
   const task = showTaskRef ? m.task : null;
@@ -186,7 +188,13 @@ export const MessageBubble = memo(function MessageBubble({
         ) : null}
 
         {m.attachments.length > 0 ? (
-          <AttachmentList attachments={m.attachments} outgoing={outgoing} onOpenImage={onOpenImage} onOpenVideo={onOpenVideo} />
+          <AttachmentList
+            attachments={m.attachments}
+            outgoing={outgoing}
+            width={mediaWidth}
+            onOpenMedia={(media, index) => onOpenMedia({ media, index, message: m })}
+            onLongPress={hold}
+          />
         ) : null}
 
         {hasText ? (

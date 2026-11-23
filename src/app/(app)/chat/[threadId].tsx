@@ -35,7 +35,7 @@ import { MatchBar, useChatSearch } from "@/features/thread/ThreadSearch";
 import { MessageActions, type DeleteScope, type MessageAction } from "@/features/thread/MessageActions";
 import { MessageInfoModal } from "@/features/thread/MessageInfoModal";
 import type { HeldMessage } from "@/features/thread/held-message";
-import { ImageViewer, VideoViewer } from "@/features/thread/Attachments";
+import { MediaViewer, type MediaOpen } from "@/features/thread/MediaViewer";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { Sheet, SheetItem, SheetSeparator } from "@/components/Sheet";
 import { liquidGlass } from "@/components/liquid-glass";
@@ -96,8 +96,7 @@ export default function ChatScreen() {
   const [sharePicker, setSharePicker] = useState<{ text: string; attachments: Attachment[] } | null>(null);
   const [openedAt, setOpenedAt] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
-  const [viewerImage, setViewerImage] = useState<Attachment | null>(null);
-  const [viewerVideo, setViewerVideo] = useState<Attachment | null>(null);
+  const [viewer, setViewer] = useState<MediaOpen | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const seekId = useRef<string | null>(null);
@@ -473,8 +472,7 @@ export default function ChatScreen() {
                   onLongPress={openActions}
                   onPressReply={jumpToMessage}
                   onPressReaction={(mm, e) => void t.react(mm.id, e)}
-                  onOpenImage={setViewerImage}
-                  onOpenVideo={setViewerVideo}
+                  onOpenMedia={setViewer}
                   find={searchQuery}
                   active={search.activeId === m.id}
                 />
@@ -490,8 +488,7 @@ export default function ChatScreen() {
                   memberId={t.memberId}
                   onLongPress={openActions}
                   onPressReaction={(mm, e) => void t.react(mm.id, e)}
-                  onOpenImage={setViewerImage}
-                  onOpenVideo={setViewerVideo}
+                  onOpenMedia={setViewer}
                 />
               </SwipeToReply>
             </View>
@@ -527,8 +524,7 @@ export default function ChatScreen() {
               onLongPress={() => onPendingPress(o.localId, o.status === "failed", o.error)}
               onPressReply={jumpToMessage}
               onPressReaction={NOOP}
-              onOpenImage={setViewerImage}
-              onOpenVideo={setViewerVideo}
+              onOpenMedia={setViewer}
               find={searchQuery}
               active={false}
             />
@@ -576,8 +572,7 @@ export default function ChatScreen() {
                   onLongPress={openActions}
                   onPressReply={jumpToMessage}
                   onPressReaction={(mm, e) => void t.react(mm.id, e)}
-                  onOpenImage={setViewerImage}
-                  onOpenVideo={setViewerVideo}
+                  onOpenMedia={setViewer}
                   find={searchQuery}
                   active={search.activeId === m.id}
                 />
@@ -781,8 +776,7 @@ export default function ChatScreen() {
           </View>
         </View>
       ) : null}
-      <ImageViewer image={viewerImage} onClose={() => setViewerImage(null)} />
-      <VideoViewer video={viewerVideo} onClose={() => setViewerVideo(null)} />
+      <MediaViewer open={viewer} context={t.meta?.title ?? null} memberId={t.memberId} onClose={() => setViewer(null)} />
       <Sheet visible={Boolean(sharePicker)} onClose={() => setSharePicker(null)}>
         {sharePicker?.text ? (
           <>

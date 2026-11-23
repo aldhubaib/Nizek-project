@@ -36,9 +36,13 @@ import type { LocalFile } from "./useThread";
 import type { StagedShareDraft } from "@/features/share/draft-handoff";
 import { useVoiceRecorder } from "@/features/voice/useVoiceRecorder";
 import { RecordButton, RecordingStrip } from "@/features/voice/RecordButton";
+import { useVideoPoster } from "./video-poster";
+import { addNativeImagePasteListener } from "../../../modules/native-image-paste";
 
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_FILES = 6;
+/** Pending attachment tiles inside the composer card. */
+const TILE = 72;
 /** Body line height. Eight lines, then the field scrolls inside itself. */
 const LINE_HEIGHT = 22;
 /** Eight wrapped lines, including the padding above and below the text. */
@@ -388,6 +392,26 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
     void Clipboard.hasImageAsync().then(setHasClipboardImage, () => setHasClipboardImage(false));
   }, []);
 
+  // Native iOS callout menu ("Paste" right next to Select / Copy) attaches
+  // copied screenshots and images directly into the composer tray.
+  useEffect(() => {
+    if (mode.kind !== "new") return;
+    const sub = addNativeImagePasteListener((img) => {
+      addFiles([
+        {
+          uri: img.uri,
+          name: img.name,
+          mimeType: img.mimeType,
+          size: img.size || null,
+          isImage: true,
+          width: img.width,
+          height: img.height,
+        },
+      ]);
+    });
+    return () => sub.remove();
+  }, [mode.kind, addFiles]);
+
   const stageClipboardImage = useCallback(
     async (dataUri: string, size?: { width: number; height: number }) => {
       try {
@@ -534,7 +558,7 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
   const restingNarrow = Math.max(40, screenW - REST_INSET * 2 - textPadRest * 2);
   const singleNarrow = focused ? openNarrow : restingNarrow;
   const crowded = text.trim().length > 0 && intrinsic >= singleNarrow - (grown ? COLLAPSE_GAP : GROW_GAP);
-  const nextGrown = mode.kind === "new" && !voice.recording && (text.includes("\n") || crowded);
+  const nextGrown = mode.kind === "new" && !voice.recording && (text.includes("\n") || crowded || files.length > 0);
   if (nextGrown !== grown) setGrown(nextGrown);
   const wrapped = mode.kind === "edit" && lines > 1;
   // The resting width follows the keyboard frame, so the capsule widens with
@@ -746,46 +770,20 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
         />
       ) : null}
 
-      {files.length > 0 ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.files}>
-          {files.map((f, i) => (
-            <View key={`${f.uri}-${i}`} style={styles.fileChip}>
-              {f.isImage ? (
-                <Image source={{ uri: f.uri }} style={styles.fileThumb} contentFit="cover" />
-              ) : (
-                <View style={[styles.fileThumb, styles.fileDoc]}>
-                  <Ionicons
-                    name={
-                      f.mimeType?.startsWith("video/")
-                        ? "videocam"
-                        : f.mimeType?.startsWith("audio/")
-                          ? "mic"
-                          : "document-text"
-                    }
-                    size={20}
-                    color={f.mimeType?.startsWith("audio/") ? colors.primary : colors.textPrimary}
-                  />
-                </View>
-              )}
-              <View style={{ flexShrink: 1 }}>
-                <Text style={styles.fileName} numberOfLines={1}>
-                  {f.name}
-                </Text>
-                {f.size ? <Text style={styles.fileSize}>{formatBytes(f.size)}</Text> : null}
-              </View>
-              <Pressable
-                onPress={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
-                hitSlop={8}
-                accessibilityLabel={`Remove ${f.name}`}
-              >
-                <Ionicons name="close-circle" size={20} color={colors.textSecondary} />
-              </Pressable>
-            </View>
-          ))}
-        </ScrollView>
-      ) : null}
-
       <ComposerShell grown={grown}>
+        {files.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="always"
+            contentContainerStyle={styles.tray}
+            style={styles.trayView}
+          >
+            {files.map((f, i) => (
+              <PendingTile key={`${f.uri}-${i}`} file={f} onRemove={() => setFiles((prev) => prev.filter((_, j) => j !== i))} />
+            ))}
+          </ScrollView>
+        ) : null}
         {field}
         <View style={[styles.toolbar, grown ? styles.toolbarGrown : styles.toolbarRest]} pointerEvents="box-none">
           {leading}
@@ -840,6 +838,44 @@ function ComposerShell({ children, grown }: { children: ReactNode; grown: boolea
     );
   }
   return <View style={[shape, styles.pillSolid]}>{children}</View>;
+}
+
+/** A picked file waiting to be sent: a rounded square with an × in its corner. */
+function PendingTile({ file, onRemove }: { file: LocalFile; onRemove: () => void }) {
+  const video = Boolean(file.mimeType?.startsWith("video/"));
+  const audio = Boolean(file.mimeType?.startsWith("audio/"));
+  return (
+    <View style={styles.tile}>
+      {file.isImage ? (
+        <Image source={{ uri: file.uri }} style={styles.tileFill} contentFit="cover" />
+      ) : video ? (
+        <PendingVideo uri={file.uri} />
+      ) : (
+        <View style={styles.tileDoc}>
+          <Ionicons name={audio ? "mic" : "document-text"} size={22} color={audio ? colors.primary : colors.textPrimary} />
+          <Text style={styles.tileDocName} numberOfLines={2}>
+            {file.name}
+          </Text>
+          {file.size ? <Text style={styles.tileDocSize}>{formatBytes(file.size)}</Text> : null}
+        </View>
+      )}
+      <Pressable onPress={onRemove} hitSlop={10} accessibilityRole="button" accessibilityLabel={`Remove ${file.name}`} style={styles.tileRemove}>
+        <Ionicons name="close" size={13} color={colors.white} />
+      </Pressable>
+    </View>
+  );
+}
+
+function PendingVideo({ uri }: { uri: string }) {
+  const poster = useVideoPoster(uri);
+  return (
+    <>
+      {poster.image ? <Image source={poster.image} style={styles.tileFill} contentFit="cover" /> : null}
+      <View style={styles.tilePlay}>
+        <Ionicons name="play" size={12} color={colors.white} />
+      </View>
+    </>
+  );
 }
 
 function ContextStrip({
@@ -1015,21 +1051,41 @@ const styles = StyleSheet.create({
     margin: 0,
     maxHeight: INPUT_MAX,
   },
-  files: { paddingHorizontal: space.sm, gap: space.sm, paddingBottom: space.sm },
-  fileChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.sm,
-    paddingRight: space.sm,
-    borderRadius: radius.md,
-    backgroundColor: colors.inputBg,
-    maxWidth: 220,
+  trayView: { flexGrow: 0, alignSelf: "stretch" },
+  tray: { gap: space.sm, paddingHorizontal: 12, paddingTop: 12 },
+  tile: {
+    width: TILE,
+    height: TILE,
+    borderRadius: 14,
     overflow: "hidden",
+    backgroundColor: colors.surfaceElevated,
   },
-  fileThumb: { width: 44, height: 44, backgroundColor: colors.surfaceElevated },
-  fileDoc: { alignItems: "center", justifyContent: "center" },
-  fileName: { ...type.footnote, color: colors.textPrimary },
-  fileSize: { ...type.caption, color: colors.textSecondary },
+  tileFill: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
+  tileDoc: { flex: 1, alignItems: "center", justifyContent: "center", gap: 2, paddingHorizontal: 6 },
+  tileDocName: { ...type.caption, color: colors.textPrimary, textAlign: "center" },
+  tileDocSize: { ...type.caption, color: colors.textSecondary },
+  tileRemove: {
+    position: "absolute",
+    top: 5,
+    right: 5,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0,0,0,0.65)",
+  },
+  tilePlay: {
+    position: "absolute",
+    left: 5,
+    bottom: 5,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0,0,0,0.6)",
+  },
   pasteRow: {
     flexDirection: "row",
     alignItems: "center",
