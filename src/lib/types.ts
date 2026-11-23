@@ -117,6 +117,10 @@ export type Attachment = {
   contentType: string | null;
   sizeBytes: number | null;
   isImage: boolean;
+  /** Voice notes: length, when the sender recorded it on a client that measures it. */
+  durationMs?: number | null;
+  /** Voice notes: loudness bars, 0–100 each, oldest first. */
+  waveform?: number[] | null;
 };
 
 export type ReactionSummary = { emoji: string; memberIds: string[] };
@@ -283,6 +287,8 @@ export type AttachmentInput = {
   url: string;
   fileSize?: number | null;
   mimeType?: string | null;
+  durationMs?: number | null;
+  waveform?: number[] | null;
 };
 
 /** Reactions the server accepts. Keep in sync with ALLOWED_EMOJIS on the panel. */

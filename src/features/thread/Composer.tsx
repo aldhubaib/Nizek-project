@@ -18,24 +18,21 @@ import { useKeyboardHandler } from "react-native-keyboard-controller";
 import { GlassView } from "expo-glass-effect";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
-import * as Clipboard from "expo-clipboard";
-import { Directory, File, Paths } from "expo-file-system";
-import * as ImagePicker from "expo-image-picker";
-import * as DocumentPicker from "expo-document-picker";
 import * as Haptics from "expo-haptics";
 import type { Message, ThreadMeta } from "@/lib/types";
-import { filterMentionables, mentionQueryAt, type Mentionable } from "@/lib/mentions";
+import { encodeMentions, filterMentionables, mentionQueryAt, splitMentions, type Mentionable } from "@/lib/mentions";
 import { formatBytes } from "@/lib/format";
 import { colors, memberColor, radius, space, type } from "@/theme";
 import { liquidGlass } from "@/components/liquid-glass";
 import { IconButton } from "@/components/IconButton";
-import { Sheet, SheetItem, SheetSeparator } from "@/components/Sheet";
 import { Avatar } from "@/components/Avatar";
+import { AttachSheet } from "./AttachSheet";
 import { previewOf } from "./MessageBubble";
 import type { LocalFile } from "./useThread";
 import type { StagedShareDraft } from "@/features/share/draft-handoff";
 import { useVoiceRecorder } from "@/features/voice/useVoiceRecorder";
-import { RecordButton, RecordingStrip } from "@/features/voice/RecordButton";
+import { MicButton, RecordingStrip } from "@/features/voice/RecordButton";
+import { useVoiceActions } from "@/features/voice/playback";
 import { useVideoPoster } from "./video-poster";
 import { addNativeImagePasteListener } from "../../../modules/native-image-paste";
 
@@ -45,8 +42,6 @@ const MAX_FILES = 6;
 const TILE = 72;
 /** Body line height. Eight lines, then the field scrolls inside itself. */
 const LINE_HEIGHT = 22;
-/** Eight wrapped lines, including the padding above and below the text. */
-const INPUT_MAX = LINE_HEIGHT * 8 + 10;
 /**
  * One-line capsule height. ChatGPT's bar is about 52pt tall and 16pt in from
  * the screen; ours was about 44pt tall with the buttons sitting on the rim.
@@ -83,12 +78,17 @@ const COLLAPSE_GAP = 48;
 const ZWSP = "\u200b";
 
 /**
- * A bare Return has no glyph, so the measurer drops that line and the field
- * never grows. A zero-width space keeps every line, including empty ones.
+ * A bare Return has no glyph, so the measurer drops empty lines and the field
+ * never grows. Put a zero-width space ONLY on empty lines — never before a
+ * non-empty word, because iOS CoreText treats ZWSP as a break opportunity and
+ * wraps a long unbroken word onto a phantom extra line.
  */
 function measureSource(value: string): string {
   if (value.length === 0) return " ";
-  return `${ZWSP}${value}`.replaceAll("\n", `\n${ZWSP}`);
+  return value
+    .split("\n")
+    .map((line) => (line.length === 0 ? ZWSP : line))
+    .join("\n");
 }
 
 type LaidLine = { text: string; x: number; y: number; width: number; height: number };
@@ -103,9 +103,13 @@ function isWordChar(ch: string | undefined): boolean {
  */
 function hyphenMarks(source: string, lines: LaidLine[], fieldWidth: number): { x: number; y: number; height: number }[] {
   let cursor = 0;
+  let y = 0;
   const marks: { x: number; y: number; height: number }[] = [];
   for (let i = 0; i < lines.length - 1; i++) {
     const line = lines[i];
+    const lineY = y;
+    const lineH = line.height || LINE_HEIGHT;
+    y += lineH;
     if (source[cursor] === ZWSP && !line.text.startsWith(ZWSP)) cursor += 1;
     const chunk = line.text;
     if (chunk.length === 0) {
@@ -131,7 +135,7 @@ function hyphenMarks(source: string, lines: LaidLine[], fieldWidth: number): { x
     const before = chunk.replaceAll(ZWSP, "").at(-1);
     const after = source[cursor] === ZWSP ? source[cursor + 1] : source[cursor];
     if (isWordChar(before) && isWordChar(after) && line.width >= fieldWidth - 24) {
-      marks.push({ x: Math.round(line.x + line.width), y: Math.round(line.y), height: Math.round(line.height) || LINE_HEIGHT });
+      marks.push({ x: Math.round(line.x + line.width), y: Math.round(lineY), height: Math.round(lineH) });
     }
   }
   return marks;
@@ -151,6 +155,7 @@ function sameMarks(a: { x: number; y: number }[], b: { x: number; y: number }[])
 function GrowingInput({
   inputRef,
   value,
+  mentionNames = [],
   width,
   onChangeText,
   onSelectionChange,
@@ -164,6 +169,7 @@ function GrowingInput({
 }: {
   inputRef: RefObject<TextInputInstance | null>;
   value: string;
+  mentionNames?: string[];
   width: number;
   onChangeText: (value: string) => void;
   onSelectionChange: (e: TextInputSelectionChangeEvent) => void;
@@ -183,6 +189,11 @@ function GrowingInput({
   const lines = measured.lines;
   const fieldHeight = Math.ceil((measured.height / lines) * Math.min(lines, MAX_LINES));
   const source = measureSource(value);
+  const parts = useMemo(
+    () => (value.length > 0 && mentionNames.length > 0 ? splitMentions(value, mentionNames) : null),
+    [value, mentionNames],
+  );
+  const hasStyledMentions = Boolean(parts && parts.some((p) => p.mention));
 
   const onTextLayout = (e: TextLayoutEvent) => {
     const laid = e.nativeEvent.lines;
@@ -230,7 +241,7 @@ function GrowingInput({
       ))}
       <TextInput
         ref={inputRef}
-        value={value}
+        value={hasStyledMentions ? undefined : value}
         onChangeText={onChangeText}
         onSelectionChange={onSelectionChange}
         onFocus={onFocus}
@@ -245,7 +256,19 @@ function GrowingInput({
         selectionColor={colors.primary}
         editable={editable}
         accessibilityLabel={accessibilityLabel}
-      />
+      >
+        {hasStyledMentions && parts
+          ? parts.map((part, i) =>
+              part.mention ? (
+                <Text key={i} style={styles.inputMention}>
+                  {part.text}
+                </Text>
+              ) : (
+                <Text key={i}>{part.text}</Text>
+              ),
+            )
+          : undefined}
+      </TextInput>
     </View>
   );
 }
@@ -275,29 +298,28 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
   const [files, setFiles] = useState<LocalFile[]>([]);
   const [caret, setCaret] = useState(0);
   const [attachOpen, setAttachOpen] = useState(false);
-  const [hasClipboardImage, setHasClipboardImage] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [lines, setLines] = useState(1);
-  const [lineWidth, setLineWidth] = useState(140);
   const [slotWidth, setSlotWidth] = useState(0);
   const [intrinsic, setIntrinsic] = useState(0);
   const [focused, setFocused] = useState(false);
   const [grown, setGrown] = useState(false);
   const { width: screenW } = useWindowDimensions();
-  const textRef = useRef("");
 
   // Entering edit mode loads the message text; leaving it clears the box.
   // (Derived during render — the documented way to reset state on a prop change.)
   const editingId = mode.kind === "edit" ? mode.message.id : null;
+  const editingInitialLen = mode.kind === "edit" ? mode.message.body.length : 0;
   const [seenEditingId, setSeenEditingId] = useState<string | null>(editingId);
   if (editingId !== seenEditingId) {
     setSeenEditingId(editingId);
     if (mode.kind === "edit") {
       setText(mode.message.body);
+      setCaret(mode.message.body.length);
       setPicked([]);
       setFiles([]);
     } else {
       setText("");
+      setCaret(0);
     }
   }
 
@@ -315,6 +337,7 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
   }
 
   // Focus the box when a reply, edit, or incoming share arrives.
+  // In edit mode, place the caret at the end of the message (like Slack).
   const focusKey =
     mode.kind === "edit"
       ? `edit:${mode.message.id}`
@@ -325,19 +348,32 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
           : null;
   useEffect(() => {
     if (!focusKey) return;
-    const t = setTimeout(() => inputRef.current?.focus(), 50);
+    const isEdit = focusKey.startsWith("edit:");
+    const t = setTimeout(() => {
+      inputRef.current?.focus();
+      if (isEdit) {
+        requestAnimationFrame(() => inputRef.current?.setSelection(editingInitialLen, editingInitialLen));
+      }
+    }, 50);
     return () => clearTimeout(t);
-  }, [focusKey]);
+  }, [focusKey, editingInitialLen]);
 
   const blocked = blockedReason(meta);
 
   // ── Mentions ───────────────────────────────────────────────────────────────
-  const canMention = meta.mentionables.length > 0 && mode.kind === "new";
-  const mentionQuery = canMention ? mentionQueryAt(text, caret) : null;
+  const canMention = meta.mentionables.length > 0;
+  const mentionQuery = canMention ? mentionQueryAt(text, caret, picked) : null;
   const suggestions = useMemo(
     () => (mentionQuery ? filterMentionables(meta.mentionables, mentionQuery.query, meta.kind !== "direct") : []),
     [mentionQuery, meta.mentionables, meta.kind],
   );
+  const canEnterCommitMention = Boolean(mentionQuery && mentionQuery.query.trim().length > 0 && suggestions.length === 1);
+  const editMentions = mode.kind === "edit" ? mode.message.mentions : null;
+  const mentionNames = useMemo(() => {
+    const names = picked.map((p) => p.name);
+    if (editMentions?.length) names.push(...editMentions);
+    return names;
+  }, [picked, editMentions]);
 
   const pickMention = (m: Mentionable) => {
     if (!mentionQuery) return;
@@ -357,15 +393,22 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
   };
 
   const onChangeText = (v: string) => {
-    textRef.current = v;
+    // Pressing Return when a single @mention matches commits it instead of inserting a newline.
+    if (
+      canEnterCommitMention &&
+      v.length === text.length + 1 &&
+      v[caret] === "\n" &&
+      v.slice(0, caret) === text.slice(0, caret) &&
+      v.slice(caret + 1) === text.slice(caret)
+    ) {
+      pickMention(suggestions[0]);
+      return;
+    }
     setText(v);
-    if (v.trim()) onTyping();
+    if (v.trim() && mode.kind === "new") onTyping();
   };
 
-  const onMetrics = (metrics: { lines: number; lineWidth: number }) => {
-    setLines((prev) => (prev === metrics.lines ? prev : metrics.lines));
-    if (metrics.lines === 1) setLineWidth((prev) => (prev === metrics.lineWidth ? prev : metrics.lineWidth));
-  };
+  const onMetrics = () => {};
   const onIntrinsic = (width: number) => setIntrinsic((prev) => (prev === width ? prev : width));
 
   // ── Files ──────────────────────────────────────────────────────────────────
@@ -389,7 +432,6 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
 
   const openAttachMenu = useCallback(() => {
     setAttachOpen(true);
-    void Clipboard.hasImageAsync().then(setHasClipboardImage, () => setHasClipboardImage(false));
   }, []);
 
   // Native iOS callout menu ("Paste" right next to Select / Copy) attaches
@@ -412,112 +454,18 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
     return () => sub.remove();
   }, [mode.kind, addFiles]);
 
-  const stageClipboardImage = useCallback(
-    async (dataUri: string, size?: { width: number; height: number }) => {
-      try {
-        const match = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUri);
-        const mimeType = match ? match[1].toLowerCase() : "image/png";
-        const base64 = match ? match[2] : dataUri;
-        const ext = mimeType.includes("jpeg") || mimeType.includes("jpg") ? "jpg" : "png";
-        const dir = new Directory(Paths.cache, "paste");
-        if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
-        const file = new File(dir, `pasted-${Date.now()}.${ext}`);
-        await file.write(base64, { encoding: "base64" });
-        addFiles([
-          {
-            uri: file.uri,
-            name: file.name,
-            mimeType,
-            size: file.size || null,
-            isImage: true,
-            width: size?.width,
-            height: size?.height,
-          },
-        ]);
-      } catch {
-        Alert.alert("Couldn't paste image", "Please try again.");
-      }
-    },
-    [addFiles],
-  );
-
-  const pasteClipboardImage = async () => {
-    setAttachOpen(false);
-    try {
-      const img = await Clipboard.getImageAsync({ format: "png" });
-      if (!img?.data) return;
-      await stageClipboardImage(img.data, img.size);
-    } catch {
-      Alert.alert("Couldn't paste image", "Please try again.");
-    }
-  };
-
-  const pickPhotos = async (camera: boolean) => {
-    setAttachOpen(false);
-    try {
-      if (camera) {
-        const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (!perm.granted) {
-          Alert.alert("Camera is off", "Allow camera access in Settings to take a photo or video.");
-          return;
-        }
-      }
-      const res = camera
-        ? await ImagePicker.launchCameraAsync({ quality: 0.85, mediaTypes: ["images", "videos"] })
-        : await ImagePicker.launchImageLibraryAsync({
-            quality: 0.85,
-            mediaTypes: ["images", "videos"],
-            allowsMultipleSelection: true,
-            selectionLimit: MAX_FILES,
-          });
-      if (res.canceled) return;
-      addFiles(
-        res.assets.map((a, i) => {
-          const isVideo = a.type === "video" || Boolean(a.mimeType?.startsWith("video/"));
-          return {
-            uri: a.uri,
-            name: a.fileName ?? `${isVideo ? "video" : "photo"}-${Date.now()}-${i}.${isVideo ? "mp4" : "jpg"}`,
-            mimeType: a.mimeType ?? (isVideo ? "video/mp4" : "image/jpeg"),
-            size: a.fileSize ?? null,
-            isImage: !isVideo,
-            width: a.width,
-            height: a.height,
-          };
-        }),
-      );
-    } catch {
-      Alert.alert("Couldn't open photos", "Please try again.");
-    }
-  };
-
-  const pickDocuments = async () => {
-    setAttachOpen(false);
-    try {
-      const res = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
-      if (res.canceled) return;
-      addFiles(
-        res.assets.map((a) => ({
-          uri: a.uri,
-          name: a.name,
-          mimeType: a.mimeType ?? null,
-          size: a.size ?? null,
-          isImage: Boolean(a.mimeType?.startsWith("image/")),
-        })),
-      );
-    } catch {
-      Alert.alert("Couldn't open files", "Please try again.");
-    }
-  };
-
   // ── Voice notes ────────────────────────────────────────────────────────────
   // The mic shows instead of Send while the box is empty (WhatsApp).
   const onSendRef = useRef(onSend);
   useEffect(() => {
     onSendRef.current = onSend;
   });
+  // Tap the mic to record; the bar becomes trash · timer + bars · pause · send.
+  const playback = useVoiceActions();
   const finishVoiceRef = useRef<() => void>(() => {});
   const voice = useVoiceRecorder({ onLimit: () => finishVoiceRef.current() });
   const { start: startRecording, finish: finishRecording, cancel: cancelRecording } = voice;
+  const voiceActive = voice.phase !== "idle";
   // A voice note sent while replying keeps the reply, like WhatsApp.
   const replyToId = mode.kind === "new" ? (mode.replyTo?.id ?? null) : null;
   const finishVoice = useCallback(async () => {
@@ -533,9 +481,10 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
   const cancelVoice = useCallback(() => void cancelRecording(), [cancelRecording]);
   const startVoice = useCallback(() => {
     Keyboard.dismiss();
-    return startRecording();
-  }, [startRecording]);
-  const showMic = mode.kind === "new" && text.trim().length === 0 && files.length === 0;
+    playback?.stop();
+    void startRecording();
+  }, [startRecording, playback]);
+  const showMic = mode.kind === "new" && !voiceActive && text.trim().length === 0 && files.length === 0;
   const trail = useSharedValue(showMic ? 0 : 1);
   useEffect(() => {
     trail.value = withTiming(showMic ? 0 : 1, { duration: 180 });
@@ -558,9 +507,9 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
   const restingNarrow = Math.max(40, screenW - REST_INSET * 2 - textPadRest * 2);
   const singleNarrow = focused ? openNarrow : restingNarrow;
   const crowded = text.trim().length > 0 && intrinsic >= singleNarrow - (grown ? COLLAPSE_GAP : GROW_GAP);
-  const nextGrown = mode.kind === "new" && !voice.recording && (text.includes("\n") || crowded || files.length > 0);
+  const nextGrown = !voiceActive && (text.includes("\n") || crowded || files.length > 0);
   if (nextGrown !== grown) setGrown(nextGrown);
-  const wrapped = mode.kind === "edit" && lines > 1;
+  const isEditing = mode.kind === "edit";
   // The resting width follows the keyboard frame, so the capsule widens with
   // the keyboard instead of snapping open the moment the field focuses.
   const keyboardProgress = useSharedValue(0);
@@ -582,9 +531,10 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
     [],
   );
   const frameStyle = useAnimatedStyle(() => {
-    const inset = grown || wrapped ? OPEN_INSET : REST_INSET + (OPEN_INSET - REST_INSET) * keyboardProgress.value;
+    const inset =
+      grown || isEditing || voiceActive ? OPEN_INSET : REST_INSET + (OPEN_INSET - REST_INSET) * keyboardProgress.value;
     return { paddingHorizontal: inset };
-  }, [grown, wrapped]);
+  }, [grown, isEditing, voiceActive]);
 
   // ── Send / save ────────────────────────────────────────────────────────────
   const canSend = text.trim().length > 0 || files.length > 0;
@@ -593,15 +543,20 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
     if (!canSend || saving) return;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     if (mode.kind === "edit") {
-      if (text.trim() === mode.message.body.trim()) {
+      const encoded = encodeMentions(text, picked);
+      if (encoded.trim() === mode.message.body.trim()) {
         onCancelMode();
         setText("");
+        setPicked([]);
+        setCaret(0);
         return;
       }
       setSaving(true);
       try {
-        await onSaveEdit(mode.message.id, text);
+        await onSaveEdit(mode.message.id, encoded);
         setText("");
+        setPicked([]);
+        setCaret(0);
         onCancelMode();
       } catch (e) {
         Alert.alert("Couldn't save", e instanceof Error ? e.message : "Please try again.");
@@ -621,6 +576,7 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
   const cancel = () => {
     setText("");
     setPicked([]);
+    setCaret(0);
     onCancelMode();
   };
 
@@ -640,7 +596,7 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
   const textWidth = slotWidth > 0 ? Math.max(40, slotWidth - textInset * 2) : 0;
   const reportHeight = (h: number) => onHeight?.(h);
 
-  const leading = voice.recording ? (
+  const leading = voiceActive ? (
     <IconButton name="trash-outline" size={22} color={colors.danger} label="Cancel recording" onPress={cancelVoice} style={styles.side} />
   ) : mode.kind === "new" ? (
     <IconButton name="add" size={26} color={colors.textPrimary} label="Attach" onPress={openAttachMenu} style={styles.side} />
@@ -648,9 +604,9 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
     <IconButton name="close" size={22} color={colors.textPrimary} label="Cancel edit" onPress={cancel} style={styles.side} />
   );
 
-  const field = voice.recording ? (
-    <View style={[styles.inputRow, { paddingLeft: textPadRest, paddingRight: textPadRest }]}>
-      <RecordingStrip elapsedMs={voice.elapsedMs} />
+  const field = voiceActive ? (
+    <View style={[styles.inputRow, styles.recordRow, { paddingLeft: textPadRest, paddingRight: textPadRest - BUTTON_GAP / 2 }]}>
+      <RecordingStrip live={voice.live} phase={voice.phase} onPause={voice.pause} onResume={voice.resume} />
     </View>
   ) : (
     <View
@@ -667,6 +623,7 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
       <GrowingInput
         inputRef={inputRef}
         value={text}
+        mentionNames={mentionNames}
         width={textWidth}
         onChangeText={onChangeText}
         onSelectionChange={onSelectionChange}
@@ -684,84 +641,73 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
   const trailing = (
     <View style={styles.trail}>
       <Animated.View style={[styles.trailLayer, micStyle]} pointerEvents={showMic ? "auto" : "none"}>
-        <RecordButton recording={voice.recording} onStart={startVoice} onFinish={onFinishVoice} onCancel={cancelVoice} />
+        <MicButton onPress={startVoice} />
       </Animated.View>
       <Animated.View style={[styles.trailLayer, sendStyle]} pointerEvents={showMic ? "none" : "auto"}>
         <IconButton
           name={mode.kind === "edit" ? "checkmark" : "arrow-up"}
           size={20}
           filled
-          disabled={!canSend || saving}
-          label={mode.kind === "edit" ? "Save" : "Send"}
-          onPress={() => void submit()}
+          disabled={voiceActive ? false : !canSend || saving}
+          label={voiceActive ? "Send voice message" : mode.kind === "edit" ? "Save" : "Send"}
+          onPress={voiceActive ? onFinishVoice : () => void submit()}
         />
       </Animated.View>
     </View>
   );
 
-  if (mode.kind === "edit") {
-    const editMax = Math.max(120, screenW - 120);
-    const hug = Math.min(editMax, Math.max(lineWidth + 28, 88));
-    return (
-      <Animated.View style={frameStyle} pointerEvents="box-none" onLayout={(e) => reportHeight(e.nativeEvent.layout.height)}>
-        <View style={styles.editRow}>
-          <Pressable onPress={cancel} accessibilityRole="button" accessibilityLabel="Cancel edit" style={styles.editSide}>
-            <Ionicons name="close" size={20} color={colors.textPrimary} />
-          </Pressable>
-          <View style={[styles.editBubble, wrapped ? styles.editBubbleTall : { width: hug }]}>
-            <GrowingInput
-              inputRef={inputRef}
-              value={text}
-              width={Math.max(40, hug - 24)}
-              onChangeText={onChangeText}
-              onSelectionChange={onSelectionChange}
-              onMetrics={onMetrics}
-              placeholder="Message"
-              editable={!saving}
-              accessibilityLabel="Edit message"
-            />
-          </View>
-          <Pressable
-            onPress={() => void submit()}
-            disabled={!canSend || saving}
-            accessibilityRole="button"
-            accessibilityLabel="Save edit"
-            style={[styles.editCheck, (!canSend || saving) && styles.editCheckOff]}
-          >
-            <Ionicons name="checkmark" size={20} color={colors.white} />
-          </Pressable>
-        </View>
-      </Animated.View>
-    );
-  }
-
   return (
     <Animated.View style={frameStyle} pointerEvents="box-none" onLayout={(e) => reportHeight(e.nativeEvent.layout.height)}>
       {suggestions.length > 0 ? (
-        <ScrollView
-          horizontal
-          keyboardShouldPersistTaps="always"
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.suggestions}
-        >
-          {suggestions.map((s) => (
-            <Pressable key={s.id} onPress={() => pickMention(s)} style={styles.suggestion} accessibilityRole="button">
-              {s.id === "__all__" ? (
-                <View style={[styles.allGlyph]}>
-                  <Ionicons name="people" size={14} color={colors.white} />
+        <View style={styles.mentionCard}>
+          <ScrollView keyboardShouldPersistTaps="always" bounces={false} showsVerticalScrollIndicator={false}>
+            {suggestions.map((s, idx) => (
+              <Pressable
+                key={s.id}
+                onPress={() => pickMention(s)}
+                accessibilityRole="button"
+                style={({ pressed }) => [
+                  styles.mentionRow,
+                  idx > 0 && styles.mentionRowBorder,
+                  pressed && styles.mentionRowPressed,
+                ]}
+              >
+                {s.id === "__all__" ? (
+                  <View style={styles.allGlyph}>
+                    <Ionicons name="people" size={15} color={colors.white} />
+                  </View>
+                ) : (
+                  <Avatar name={s.name} size={28} color={memberColor(s.id)} />
+                )}
+                <View style={styles.mentionMeta}>
+                  <Text style={styles.mentionName} numberOfLines={1}>
+                    {s.id === "__all__" ? "Everyone" : s.name}
+                  </Text>
+                  {s.id === "__all__" ? (
+                    <Text style={styles.mentionSub} numberOfLines={1}>
+                      Notify everyone in this chat
+                    </Text>
+                  ) : null}
                 </View>
-              ) : (
-                <Avatar name={s.name} size={24} color={memberColor(s.id)} />
-              )}
-              <Text style={styles.suggestionText} numberOfLines={1}>
-                {s.id === "__all__" ? "Everyone" : s.name}
-              </Text>
-            </Pressable>
-          ))}
-        </ScrollView>
+                {canEnterCommitMention ? (
+                  <View style={styles.enterBadge}>
+                    <Text style={styles.enterBadgeText}>↵</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
       ) : null}
 
-      {replyTo ? (
+      {mode.kind === "edit" ? (
+        <ContextStrip
+          title="Editing message"
+          body={previewOf(mode.message)}
+          thumb={mode.message.attachments.find((a) => a.isImage)?.url ?? null}
+          onClose={cancel}
+        />
+      ) : replyTo ? (
         <ContextStrip
           title={`Reply to ${replyTo.authorId === memberId ? "You" : replyTo.authorName}`}
           body={previewOf(replyTo)}
@@ -792,38 +738,14 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
         </View>
       </ComposerShell>
 
-      <Sheet visible={attachOpen} onClose={() => setAttachOpen(false)}>
-        <SheetItem icon="images-outline" label="Photos & videos" onPress={() => void pickPhotos(false)} />
-        <SheetItem icon="camera-outline" label="Camera" onPress={() => void pickPhotos(true)} />
-        <SheetItem icon="document-outline" label="Document" onPress={() => void pickDocuments()} />
-        {hasClipboardImage ? (
-          <>
-            <SheetSeparator />
-            {Clipboard.isPasteButtonAvailable ? (
-              <View style={styles.pasteRow}>
-                <Text style={styles.pasteLabel}>Clipboard image</Text>
-                <Clipboard.ClipboardPasteButton
-                  acceptedContentTypes={["image"]}
-                  displayMode="iconAndLabel"
-                  cornerStyle="capsule"
-                  backgroundColor={colors.primary}
-                  foregroundColor={colors.white}
-                  imageOptions={{ format: "png" }}
-                  style={styles.pasteButton}
-                  onPress={(payload) => {
-                    setAttachOpen(false);
-                    if (payload.type === "image") {
-                      void stageClipboardImage(payload.data, payload.size);
-                    }
-                  }}
-                />
-              </View>
-            ) : (
-              <SheetItem icon="clipboard-outline" label="Paste image" onPress={() => void pasteClipboardImage()} />
-            )}
-          </>
-        ) : null}
-      </Sheet>
+      <AttachSheet
+        visible={attachOpen}
+        maxFiles={MAX_FILES}
+        remainingSlots={Math.max(0, MAX_FILES - files.length)}
+        onClose={() => setAttachOpen(false)}
+        onAddFiles={addFiles}
+        onRecordAudio={startVoice}
+      />
     </Animated.View>
   );
 }
@@ -954,6 +876,11 @@ const styles = StyleSheet.create({
     padding: 0,
     margin: 0,
   },
+  inputMention: {
+    color: colors.mention,
+    fontWeight: "600",
+    backgroundColor: "rgba(83, 189, 235, 0.16)",
+  },
   inputSlot: { minWidth: 0 },
   inputSlotRest: {
     flex: 1,
@@ -973,6 +900,7 @@ const styles = StyleSheet.create({
     paddingTop: 0,
     paddingBottom: 0,
   },
+  recordRow: { justifyContent: "center" },
   inputGrown: { textAlignVertical: "top" },
   blocked: {
     backgroundColor: colors.composerBg,
@@ -984,20 +912,43 @@ const styles = StyleSheet.create({
     gap: space.sm,
   },
   blockedText: { ...type.footnote, color: colors.textSecondary, textAlign: "center", flexShrink: 1 },
-  suggestions: { paddingHorizontal: space.sm, gap: space.sm, paddingBottom: space.sm },
-  suggestion: {
+  mentionCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.separator,
+    marginBottom: space.sm,
+    maxHeight: 224,
+    overflow: "hidden",
+  },
+  mentionRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingLeft: 4,
-    paddingRight: 12,
-    height: 32,
-    borderRadius: radius.pill,
-    backgroundColor: colors.inputBg,
-    maxWidth: 200,
+    gap: space.sm,
+    minHeight: 44,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
   },
-  allGlyph: { width: 24, height: 24, borderRadius: 12, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
-  suggestionText: { ...type.subhead, color: colors.textPrimary },
+  mentionRowBorder: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.separator,
+  },
+  mentionRowPressed: {
+    backgroundColor: colors.surfaceElevated,
+  },
+  allGlyph: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
+  mentionMeta: { flex: 1, minWidth: 0 },
+  mentionName: { ...type.subhead, fontWeight: "600", color: colors.textPrimary },
+  mentionSub: { ...type.caption, color: colors.textSecondary, marginTop: 1 },
+  enterBadge: {
+    paddingHorizontal: 7,
+    height: 22,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surfaceElevated,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  enterBadgeText: { ...type.caption, color: colors.textSecondary, fontWeight: "600" },
   strip: {
     flexDirection: "row",
     alignItems: "center",
@@ -1015,42 +966,6 @@ const styles = StyleSheet.create({
   stripTitle: { ...type.footnote, fontWeight: "600", color: colors.primary },
   stripBody: { ...type.footnote, color: colors.textPrimary },
   stripThumb: { width: 36, height: 36, borderRadius: radius.sm },
-  editRow: { flexDirection: "row", alignItems: "flex-end", justifyContent: "flex-end", gap: space.sm },
-  editSide: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.inputBg,
-    marginBottom: 2,
-  },
-  editCheck: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.primary,
-    marginBottom: 2,
-  },
-  editCheckOff: { opacity: 0.4 },
-  editBubble: {
-    backgroundColor: colors.inputBg,
-    borderRadius: 18,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    maxWidth: "78%",
-    minWidth: 0,
-  },
-  editBubbleTall: { flex: 1, maxWidth: "78%" },
-  editInput: {
-    ...type.body,
-    color: colors.textPrimary,
-    padding: 0,
-    margin: 0,
-    maxHeight: INPUT_MAX,
-  },
   trayView: { flexGrow: 0, alignSelf: "stretch" },
   tray: { gap: space.sm, paddingHorizontal: 12, paddingTop: 12 },
   tile: {
@@ -1086,13 +1001,4 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: "rgba(0,0,0,0.6)",
   },
-  pasteRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: 10,
-    paddingHorizontal: space.md,
-  },
-  pasteLabel: { ...type.body, color: colors.textPrimary },
-  pasteButton: { width: 108, height: 36 },
 });

@@ -10,10 +10,12 @@ import { useMe } from "@/features/session/me";
 import { usePush } from "@/features/push/PushProvider";
 import type { PushStatus } from "@/features/push/notifications";
 import { useRealtime } from "@/realtime/centrifugo";
+import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
 
 /** Profile + sign out. Profile details are managed in the panel. */
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
+  const voiceBarInset = useVoiceBarInset();
   const me = useMe();
   const rt = useRealtime();
   const queryClient = useQueryClient();
@@ -49,7 +51,7 @@ export default function SettingsScreen() {
     <ScrollView
       style={styles.screen}
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={{ paddingTop: insets.top, paddingBottom: space.xxl }}
+      contentContainerStyle={{ paddingTop: insets.top + voiceBarInset, paddingBottom: space.xxl }}
     >
       <View style={styles.navBar}>
         <Text style={styles.largeTitle}>Settings</Text>

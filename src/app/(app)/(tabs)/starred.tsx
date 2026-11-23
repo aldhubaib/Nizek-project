@@ -8,12 +8,14 @@ import type { ImportantMessage } from "@/lib/types";
 import { formatInboxTime } from "@/lib/format";
 import { colors, space, type } from "@/theme";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
+import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
 
 export const IMPORTANT_QUERY_KEY = ["important"] as const;
 
 /** Starred messages across every chat, newest first (WhatsApp → Starred). */
 export default function StarredScreen() {
   const insets = useSafeAreaInsets();
+  const voiceBarInset = useVoiceBarInset();
   const router = useRouter();
   const q = useQuery({
     queryKey: IMPORTANT_QUERY_KEY,
@@ -24,7 +26,7 @@ export default function StarredScreen() {
     router.push({ pathname: "/chat/[threadId]", params: { threadId: m.threadId } });
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
+    <View style={[styles.screen, { paddingTop: insets.top + voiceBarInset }]}>
       <View style={styles.navBar}>
         <Text style={styles.largeTitle}>Starred</Text>
       </View>

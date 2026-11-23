@@ -9,6 +9,7 @@ import { MeProvider, useMeQuery } from "@/features/session/me";
 import { RealtimeProvider } from "@/realtime/centrifugo";
 import { PushProvider } from "@/features/push/PushProvider";
 import { VoicePlaybackProvider } from "@/features/voice/playback";
+import { VoiceMiniPlayer } from "@/features/voice/VoiceMiniPlayer";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { View } from "react-native";
 
@@ -74,6 +75,7 @@ export default function AppLayout() {
               <Stack.Screen name="search" options={{ animation: "slide_from_right" }} />
               <Stack.Screen name="share" options={{ animation: "slide_from_bottom" }} />
             </Stack>
+            <VoiceMiniPlayer />
           </VoicePlaybackProvider>
         </PushProvider>
       </RealtimeProvider>

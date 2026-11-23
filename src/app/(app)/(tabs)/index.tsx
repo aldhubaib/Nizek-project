@@ -12,9 +12,11 @@ import { FilterChips, type ChipDef, type InboxFilter } from "@/features/inbox/Fi
 import { SearchField } from "@/components/SearchField";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { useIsClient, useMe } from "@/features/session/me";
+import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
 
 export default function ChatsScreen() {
   const insets = useSafeAreaInsets();
+  const voiceBarInset = useVoiceBarInset();
   const router = useRouter();
   const isClient = useIsClient();
   const { threads, isLoading, isRefreshing, error, refetch, clearUnread, rememberUnread, markReadThread } = useInbox();
@@ -89,7 +91,7 @@ export default function ChatsScreen() {
   const blocked = isLoading || (error != null && threads.length === 0);
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
+    <View style={[styles.screen, { paddingTop: insets.top + voiceBarInset }]}>
       {/* Chats are created on the Nizek panel; the app only shows them. */}
       <FlatList
         data={blocked ? [] : visible}

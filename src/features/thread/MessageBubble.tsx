@@ -13,6 +13,7 @@ import { AttachmentList, type MediaHandlers } from "./Attachments";
 import { LinkPreviewCard } from "./LinkPreviewCard";
 import { cardPreview, fmtTaskNumber, isVideoAttachment } from "./cards";
 import { isVoiceAttachment } from "@/features/voice/VoiceMessage";
+import { formatVoiceClock } from "@/features/voice/waveform";
 import type { HeldBubble, WindowFrame } from "./held-message";
 
 /**
@@ -83,8 +84,10 @@ export const MessageBubble = memo(function MessageBubble({
   const hasText = m.body.trim().length > 0;
   const imageOnly = !hasText && m.attachments.length > 0 && m.attachments.every((a) => a.isImage || isVideoAttachment(a));
   const { width: screenW } = useWindowDimensions();
-  // Bubble cap (82 %) minus its padding and, in groups, the avatar column.
-  const mediaWidth = Math.round(screenW * 0.82) - 18 - (gutter ? AVATAR + 8 : 0);
+  // Bubble cap (82%, or 78% with group avatar gutter) inside the row's padding,
+  // minus the bubble's own horizontal padding so scrollable media never overhangs.
+  const bubbleMax = Math.floor((screenW - space.sm * 2) * (gutter ? 0.78 : 0.82));
+  const mediaWidth = bubbleMax - (imageOnly ? 6 : 18);
   const authorTint = memberColor(m.authorId);
   const link = hasText ? firstUrl(m.body) : null;
   const task = showTaskRef ? m.task : null;
@@ -192,6 +195,8 @@ export const MessageBubble = memo(function MessageBubble({
             attachments={m.attachments}
             outgoing={outgoing}
             width={mediaWidth}
+            compact={hasText}
+            sentAt={m.createdAt}
             onOpenMedia={(media, index) => onOpenMedia({ media, index, message: m })}
             onLongPress={hold}
           />
@@ -323,7 +328,7 @@ export function previewOf(m: Message): string {
   if (!a) return "";
   if (a.isImage) return "📷 Photo";
   if (isVideoAttachment(a)) return "🎬 Video";
-  if (isVoiceAttachment(a)) return "🎤 Voice message";
+  if (isVoiceAttachment(a)) return a.durationMs ? `🎤 Voice message · ${formatVoiceClock(a.durationMs)}` : "🎤 Voice message";
   return `📎 ${a.name}`;
 }
 

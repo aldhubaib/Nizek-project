@@ -32,6 +32,9 @@ export type LocalFile = {
   isImage: boolean;
   width?: number;
   height?: number;
+  /** Voice notes recorded here. */
+  durationMs?: number;
+  waveform?: number[];
 };
 
 /** A message the user sent that the server has not confirmed yet. */
@@ -379,6 +382,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
             url: up.url,
             fileSize: up.fileSize,
             mimeType: up.mimeType,
+            ...(f.durationMs != null ? { durationMs: f.durationMs, waveform: f.waveform ?? null } : {}),
           });
         }
         const res = await api.send(threadId, {
@@ -421,7 +425,10 @@ export function useThread(threadId: string, focusMessageId?: string) {
       };
       outboxRef.current = [...outboxRef.current, item];
       setOutbox((prev) => [...prev, item]);
-      bumpInboxPreview(text || (input.files[0] ? `📎 ${input.files[0].name}` : ""));
+      const first = input.files[0];
+      bumpInboxPreview(
+        text || (first ? (first.durationMs != null ? "🎤 Voice message" : `📎 ${first.name}`) : ""),
+      );
       void deliver(item);
     },
     [deliver, bumpInboxPreview],
@@ -561,5 +568,7 @@ export function localAttachment(f: LocalFile, i: number): Attachment {
     contentType: f.mimeType,
     sizeBytes: f.size,
     isImage: f.isImage,
+    durationMs: f.durationMs ?? null,
+    waveform: f.waveform ?? null,
   };
 }

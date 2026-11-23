@@ -71,9 +71,9 @@
       [
         "expo-media-library",
         {
-          "photosPermission": false,
+          "photosPermission": "Nizek needs your photos to send pictures in chats.",
           "savePhotosPermission": "Nizek saves photos and videos from chats to your library.",
-          "granularPermissions": []
+          "granularPermissions": ["photo", "video"]
         }
       ]
     ],

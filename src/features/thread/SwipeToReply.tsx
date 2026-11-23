@@ -1,8 +1,19 @@
-import { useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 import { Animated, StyleSheet, View, type GestureResponderEvent } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { colors } from "@/theme";
+
+const NOOP = () => {};
+const SwipeBlockContext = createContext<() => void>(NOOP);
+
+/**
+ * Call inside a horizontally scrollable descendant (e.g. multi-attachment strip)
+ * on touch-start / scroll-begin so its drag does not also swipe the message row.
+ */
+export function useSwipeBlocker(): () => void {
+  return useContext(SwipeBlockContext);
+}
 
 /** Drag this far to the right to start a reply. */
 const TRIGGER = 56;
@@ -32,18 +43,34 @@ export function SwipeToReply({
     startY: 0,
     armed: false,
     active: false,
+    blocked: false,
     dir: null as "right" | "left" | null,
   });
 
-  const settle = () =>
-    Animated.spring(x, { toValue: 0, useNativeDriver: true, speed: 24, bounciness: 4 }).start();
+  const settle = useCallback(
+    () => Animated.spring(x, { toValue: 0, useNativeDriver: true, speed: 24, bounciness: 4 }).start(),
+    [x],
+  );
 
-  const onTouchStart = (e: GestureResponderEvent) => {
+  const blockSwipe = useCallback(() => {
+    touch.current.blocked = true;
+    if (touch.current.active) {
+      touch.current.active = false;
+      touch.current.armed = false;
+      touch.current.dir = null;
+      settle();
+    }
+  }, [settle]);
+
+  // Capture phase runs top-down before child `onTouchStart`, so a scrollable
+  // child can mark `blocked = true` synchronously for this touch gesture.
+  const onTouchStartCapture = (e: GestureResponderEvent) => {
     touch.current = {
       startX: e.nativeEvent.pageX,
       startY: e.nativeEvent.pageY,
       armed: false,
       active: false,
+      blocked: false,
       dir: null,
     };
   };
@@ -51,6 +78,7 @@ export function SwipeToReply({
   // Claim only a clearly horizontal drag; everything else stays with the list
   // (scroll) or the bubble (tap / long-press).
   const shouldClaim = (e: GestureResponderEvent) => {
+    if (touch.current.blocked) return false;
     const dx = e.nativeEvent.pageX - touch.current.startX;
     const dy = e.nativeEvent.pageY - touch.current.startY;
     if (enabled && dx > CLAIM_DX && dx > Math.abs(dy) * 1.5) {
@@ -120,7 +148,7 @@ export function SwipeToReply({
 
   return (
     <View
-      onTouchStart={onTouchStart}
+      onTouchStartCapture={onTouchStartCapture}
       onMoveShouldSetResponder={shouldClaim}
       onResponderTerminationRequest={() => false}
       onResponderGrant={onGrant}
@@ -142,7 +170,9 @@ export function SwipeToReply({
           <Ionicons name="information-circle-outline" size={17} color={colors.textPrimary} />
         </Animated.View>
       ) : null}
-      <Animated.View style={{ transform: [{ translateX: x }] }}>{children}</Animated.View>
+      <Animated.View style={{ transform: [{ translateX: x }] }}>
+        <SwipeBlockContext.Provider value={blockSwipe}>{children}</SwipeBlockContext.Provider>
+      </Animated.View>
     </View>
   );
 }

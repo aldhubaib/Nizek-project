@@ -23,6 +23,7 @@ import type { FileSearchHit, FileSearchKind, InboxThread, MessageSearchHit } fro
 import { useInbox } from "@/features/inbox/useInbox";
 import { clearRecents, loadRecents, rememberRecent, type SearchRecent } from "@/features/search/recents";
 import { avatarSize, colors, radius, space, type } from "@/theme";
+import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
 
 const SHOWN = 8;
 const NO_HITS: MessageSearchHit[] = [];
@@ -37,6 +38,7 @@ const FILE_ICON: Record<FileSearchKind, "image-outline" | "videocam-outline" | "
 
 export default function SearchScreen() {
   const insets = useSafeAreaInsets();
+  const voiceBarInset = useVoiceBarInset();
   const router = useRouter();
   const { threads } = useInbox();
   const [query, setQuery] = useState("");
@@ -165,7 +167,7 @@ export default function SearchScreen() {
     !pending;
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
+    <View style={[styles.screen, { paddingTop: insets.top + voiceBarInset }]}>
       <View style={styles.bar}>
         <Pressable
           onPress={() => router.back()}

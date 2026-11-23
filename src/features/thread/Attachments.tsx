@@ -11,6 +11,7 @@ import { previewAttachment, shareAttachment } from "@/features/share/export";
 import { isVideoAttachment } from "./cards";
 import { formatDuration, useVideoPoster } from "./video-poster";
 import type { MediaOpen } from "./MediaViewer";
+import { useSwipeBlocker } from "./SwipeToReply";
 
 /** One picture or video on its own. */
 const SINGLE = 200;
@@ -39,6 +40,8 @@ export function AttachmentList({
   onOpenMedia,
   onLongPress,
   width = SINGLE,
+  compact = false,
+  sentAt,
 }: {
   attachments: Attachment[];
   outgoing: boolean;
@@ -47,22 +50,31 @@ export function AttachmentList({
   onLongPress?: () => void;
   /** Widest the media row may be; a single tile never grows past `SINGLE`. */
   width?: number;
+  /** True when the message also carries text: single media uses the compact tile size. */
+  compact?: boolean;
+  /** Message time, for a voice note's unplayed dot. */
+  sentAt?: string | null;
 }) {
+  const blockSwipe = useSwipeBlocker();
   const media = mediaOf(attachments);
   const files = attachments.filter((a) => !a.isImage && !isVideoAttachment(a));
-  const single = Math.min(SINGLE, width);
+  const single = Math.min(compact ? TILE : SINGLE, width);
   // A sideways ScrollView does not size to its content, so the row gets an
   // exact width: all the tiles, or the room there is (the rest scrolls).
-  const rowWidth = Math.min(width, media.length * TILE + (media.length - 1) * TILE_GAP);
+  const stripContentWidth = media.length * TILE + (media.length - 1) * TILE_GAP;
+  const rowWidth = Math.min(width, stripContentWidth);
+  const scrollable = media.length > 1 && stripContentWidth > width;
   return (
     <View style={styles.list}>
       {media.length === 1 ? (
         <MediaTile item={media[0]} size={single} onPress={() => onOpenMedia(media, 0)} onLongPress={onLongPress} />
       ) : media.length > 1 ? (
-        <View style={{ width: rowWidth }}>
+        <View style={{ width: rowWidth }} onTouchStart={scrollable ? blockSwipe : undefined}>
           <Text style={styles.count}>{`${media.length} attachments`}</Text>
           <ScrollView
             horizontal
+            scrollEnabled={scrollable}
+            onScrollBeginDrag={scrollable ? blockSwipe : undefined}
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.strip}
             style={styles.stripView}
@@ -76,7 +88,7 @@ export function AttachmentList({
 
       {files.map((f) =>
         isVoiceAttachment(f) ? (
-          <VoiceMessage key={f.id} file={f} outgoing={outgoing} />
+          <VoiceMessage key={f.id} file={f} outgoing={outgoing} sentAt={sentAt} width={width} onLongPress={onLongPress} />
         ) : (
           <FileCard key={f.id} file={f} outgoing={outgoing} />
         ),
@@ -208,7 +220,7 @@ function FileCard({ file, outgoing }: { file: Attachment; outgoing: boolean }) {
 const styles = StyleSheet.create({
   list: { gap: 4 },
   count: { ...type.caption, color: colors.textSecondary, marginBottom: 4, marginHorizontal: 4 },
-  stripView: { flexGrow: 0 },
+  stripView: { flexGrow: 0, overflow: "hidden" },
   strip: { gap: TILE_GAP },
   tile: {
     borderRadius: TILE_RADIUS,

@@ -43,7 +43,9 @@ import { useIsClient } from "@/features/session/me";
 import { formatCardShareText, shareAttachment, shareText } from "@/features/share/export";
 import { useStagedShareDraft } from "@/features/share/draft-handoff";
 import { isVideoAttachment } from "@/features/thread/cards";
-import { isVoiceAttachment } from "@/features/voice/VoiceMessage";
+import { isVoiceAttachment, unplayableHere } from "@/features/voice/VoiceMessage";
+import { useVoiceActions, type QueueItem } from "@/features/voice/playback";
+import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
 
 /** Height of the floating capsule, so the last message and the jump button clear it. */
 const COMPOSER_PILL = 48;
@@ -140,6 +142,29 @@ export default function ChatScreen() {
       }),
     [t.messages, t.outbox, t.rowKeys, t.memberId, isGroup, t.peerReads, t.peerDeliveries, t.meta, t.unreadMarker],
   );
+
+  // Voice notes in chat order, so a finished note rolls into the next one (Telegram).
+  const voice = useVoiceActions();
+  const voiceBarInset = useVoiceBarInset(threadId);
+  const voiceQueueRef = useRef<QueueItem[]>([]);
+  useEffect(() => {
+    voiceQueueRef.current = t.messages.flatMap((m) =>
+      m.attachments
+        .filter((a) => isVoiceAttachment(a) && !unplayableHere(a))
+        .map((a) => ({
+          url: a.url,
+          durationMs: a.durationMs ?? null,
+          meta: {
+            threadId,
+            threadTitle: title,
+            isGroup,
+            messageId: m.id,
+            senderName: m.authorId === t.memberId ? "You" : m.authorName,
+          },
+        })),
+    );
+  }, [t.messages, t.memberId, threadId, title, isGroup]);
+  useEffect(() => voice?.registerQueue({ items: () => voiceQueueRef.current }), [voice]);
 
   const typingNames = useMemo(
     () => t.typing.map((id) => t.meta?.memberNames[id] ?? "Someone"),
@@ -646,7 +671,7 @@ export default function ChatScreen() {
                   ? styles.emptyList
                   : [styles.listContent, {
                       paddingTop: space.sm + composerHeight + insets.bottom,
-                      paddingBottom: insets.top + HEADER_ROW,
+                      paddingBottom: insets.top + HEADER_ROW + voiceBarInset,
                     }]
               }
               automaticallyAdjustKeyboardInsets={false}
@@ -675,7 +700,7 @@ export default function ChatScreen() {
                 />
               </Animated.View>
             </KeyboardDock>
-            <Animated.View pointerEvents="none" style={[styles.dateFloat, { top: insets.top + HEADER_ROW }, dateFade]}>
+            <Animated.View pointerEvents="none" style={[styles.dateFloat, { top: insets.top + HEADER_ROW + voiceBarInset }, dateFade]}>
               {scrollDate ? (
                 <View style={styles.dateBadge}>
                   <Text style={styles.chipText}>{scrollDate}</Text>

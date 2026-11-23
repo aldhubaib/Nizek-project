@@ -23,8 +23,16 @@ export function encodeMentions(text: string, picked: Mentionable[]): string {
   return out;
 }
 
-/** "…some text @Al|" → "Al" when the caret sits in a mention being typed. */
-export function mentionQueryAt(text: string, caret: number): { start: number; query: string } | null {
+/**
+ * "…some text @Al|" → "Al" when the caret sits in a mention being typed.
+ * Ignores mentions that were already picked (`@Name `) so the menu closes
+ * immediately once a suggestion is committed.
+ */
+export function mentionQueryAt(
+  text: string,
+  caret: number,
+  picked: readonly Mentionable[] = [],
+): { start: number; query: string } | null {
   const upto = text.slice(0, caret);
   const at = upto.lastIndexOf("@");
   if (at === -1) return null;
@@ -32,6 +40,7 @@ export function mentionQueryAt(text: string, caret: number): { start: number; qu
   const query = upto.slice(at + 1);
   if (/[\n]/.test(query)) return null;
   if (query.length > 30) return null;
+  if (picked.some((m) => query.startsWith(`${m.name} `))) return null;
   return { start: at, query };
 }
 
