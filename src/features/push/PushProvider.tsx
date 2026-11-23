@@ -208,7 +208,8 @@ function useNotificationTaps() {
 }
 
 /**
- * - App-icon badge = unread chats, same number as the Chats tab. A chat with
+ * - App-icon badge = unread chats (note-comment threads excluded), same number
+ *   as the Chats tab and as Expo push badges from the worker. A chat with
  *   several new messages counts once. This keeps it right while the app is open.
  * - Banners for chats that are now read (here or on another device) go away.
  */
