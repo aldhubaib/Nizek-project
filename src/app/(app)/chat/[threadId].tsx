@@ -775,6 +775,9 @@ export default function ChatScreen() {
         inboxUnread={inboxUnread}
         onBack={goBack}
         onSearch={() => setSearchOpen(true)}
+        onOpenInfo={() =>
+          router.push({ pathname: "/chat-info/[threadId]", params: { threadId } })
+        }
         searching={searchOpen}
         query={search.query}
         onQuery={search.setQuery}

@@ -14,6 +14,7 @@ import type {
   ReactionSummary,
   SentMessage,
   ThreadChanges,
+  ThreadMediaPage,
   ThreadResponse,
 } from "./types";
 
@@ -125,6 +126,17 @@ export const api = {
     request<{ ok: true }>(`/api/mobile/threads/${enc(threadId)}/unread`, { method: "POST" }),
   typing: (threadId: string) =>
     request<{ ok: true }>(`/api/mobile/threads/${enc(threadId)}/typing`, { method: "POST" }),
+  threadMedia: (threadId: string, cursor: { before: string; beforeId: string } | null) => {
+    const params = new URLSearchParams();
+    if (cursor) {
+      params.set("before", cursor.before);
+      params.set("beforeId", cursor.beforeId);
+    }
+    const q = params.toString();
+    return request<ThreadMediaPage>(
+      `/api/mobile/threads/${enc(threadId)}/media${q ? `?${q}` : ""}`,
+    );
+  },
 
   editMessage: (messageId: string, body: string) =>
     request<{ id: string; body: string; updatedAt: string }>(`/api/mobile/messages/${enc(messageId)}`, {
