@@ -1,23 +1,33 @@
 const fs = require("fs");
 const path = require("path");
-const { withDangerousMod, withXcodeProject } = require("expo/config-plugins");
+const { withDangerousMod, withPodfileProperties, withXcodeProject } = require("expo/config-plugins");
 
 const SHARE_EXTENSION_TARGET = "expo-sharing-extension";
+const DEFAULT_IOS_DEPLOYMENT_TARGET = "17.0";
 
 /**
- * Polishes iOS signing and Share Extension display name after `expo-sharing`
- * generates the extension target. Registered BEFORE `expo-sharing` in `plugins`
- * so its mod callbacks execute AFTER `expo-sharing` (Expo mods compose LIFO).
+ * Polishes iOS signing, deployment target, and Share Extension display name
+ * after `expo-sharing` generates the extension target. Registered BEFORE
+ * `expo-sharing` in `plugins` so its mod callbacks execute AFTER `expo-sharing`
+ * (Expo mods compose LIFO).
  *
  * - Applies `CODE_SIGN_STYLE = Automatic` and `DEVELOPMENT_TEAM` to both the
  *   main app target and the Share Extension target (preserving Pxlmind signing).
+ * - Aligns `IPHONEOS_DEPLOYMENT_TARGET` and `Podfile.properties.json` to iOS 17.0
+ *   so the app and extension match Xcode's `RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET`
+ *   used by CocoaPods (e.g. `Expo.swiftmodule`).
  * - Sets `CFBundleDisplayName` on the extension to the app's display name
  *   ("Nizek Staging" / "Nizek") instead of "expo-sharing-extension".
  */
-function withShareExtensionPolish(config, { displayName, teamId } = {}) {
+function withShareExtensionPolish(config, { displayName, teamId, deploymentTarget = DEFAULT_IOS_DEPLOYMENT_TARGET } = {}) {
   const name = displayName || config.name || "Nizek";
   const iosBundleId = config.ios?.bundleIdentifier;
   const extBundleId = iosBundleId ? `${iosBundleId}.ShareExtension` : null;
+
+  config = withPodfileProperties(config, (mod) => {
+    mod.modResults["ios.deploymentTarget"] = deploymentTarget;
+    return mod;
+  });
 
   config = withXcodeProject(config, (mod) => {
     const project = mod.modResults;
@@ -38,6 +48,9 @@ function withShareExtensionPolish(config, { displayName, teamId } = {}) {
     for (const entry of Object.values(configs)) {
       if (!entry || typeof entry !== "object" || !entry.buildSettings) continue;
       const settings = entry.buildSettings;
+      if (settings.IPHONEOS_DEPLOYMENT_TARGET) {
+        settings.IPHONEOS_DEPLOYMENT_TARGET = deploymentTarget;
+      }
       const bid = String(settings.PRODUCT_BUNDLE_IDENTIFIER ?? "").replaceAll('"', "");
       const infoPlist = String(settings.INFOPLIST_FILE ?? "").replaceAll('"', "");
       const isMain = Boolean(iosBundleId && bid === iosBundleId);

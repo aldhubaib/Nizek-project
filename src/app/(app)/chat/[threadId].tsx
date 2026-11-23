@@ -335,6 +335,18 @@ export default function ChatScreen() {
     [setMode],
   );
 
+  /**
+   * On iOS, presenting a native share sheet or another <Modal> on the same tick
+   * that a React Native <Modal> starts dismissing is silently dropped by UIKit.
+   */
+  const afterModalDismiss = useCallback((fn: () => void) => {
+    if (Platform.OS === "ios") {
+      setTimeout(fn, 350);
+    } else {
+      fn();
+    }
+  }, []);
+
   const runAction = useCallback(
     (action: MessageAction) => {
       const m = actionTarget?.message;
@@ -357,11 +369,11 @@ export default function ChatScreen() {
           const text = card ? formatCardShareText(m, card) : m.body.trim();
           const attachments = m.attachments;
           if (attachments.length === 0) {
-            if (text) exportText(text);
+            if (text) afterModalDismiss(() => exportText(text));
           } else if (attachments.length === 1 && !text) {
-            exportAttachment(attachments[0]);
+            afterModalDismiss(() => exportAttachment(attachments[0]));
           } else {
-            setSharePicker({ text, attachments });
+            afterModalDismiss(() => setSharePicker({ text, attachments }));
           }
           break;
         }
@@ -378,7 +390,7 @@ export default function ChatScreen() {
           break;
       }
     },
-    [actionTarget, t, isClient, setMode, showCopied, exportText, exportAttachment],
+    [actionTarget, t, isClient, setMode, showCopied, exportText, exportAttachment, afterModalDismiss],
   );
 
   const deleteHeld = useCallback(
@@ -780,7 +792,7 @@ export default function ChatScreen() {
               onPress={() => {
                 const text = sharePicker.text;
                 setSharePicker(null);
-                exportText(text);
+                afterModalDismiss(() => exportText(text));
               }}
             />
             {sharePicker.attachments.length > 0 ? <SheetSeparator /> : null}
@@ -801,7 +813,7 @@ export default function ChatScreen() {
             label={att.name || (att.isImage ? "Photo" : isVideoAttachment(att) ? "Video" : "File")}
             onPress={() => {
               setSharePicker(null);
-              exportAttachment(att);
+              afterModalDismiss(() => exportAttachment(att));
             }}
           />
         ))}

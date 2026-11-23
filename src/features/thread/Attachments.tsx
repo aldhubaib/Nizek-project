@@ -274,8 +274,10 @@ function useViewerActions(attachment: Attachment) {
 /** Full-screen picture with close, Share, Save to Photos, and Copy Image. */
 export function ImageViewer({ image, onClose }: { image: Attachment | null; onClose: () => void }) {
   return (
-    <Modal visible={Boolean(image)} transparent={false} animationType="fade" onRequestClose={onClose}>
-      {image ? <ImageScreen key={image.id} image={image} onClose={onClose} /> : null}
+    <Modal visible={Boolean(image)} transparent animationType="fade" statusBarTranslucent onRequestClose={onClose}>
+      <View style={styles.viewer}>
+        {image ? <ImageScreen key={image.id} image={image} onClose={onClose} /> : null}
+      </View>
     </Modal>
   );
 }
@@ -312,8 +314,10 @@ function ImageScreen({ image, onClose }: { image: Attachment; onClose: () => voi
 /** Full-screen video with native controls, Share, and Save to Photos. */
 export function VideoViewer({ video, onClose }: { video: Attachment | null; onClose: () => void }) {
   return (
-    <Modal visible={Boolean(video)} transparent={false} animationType="fade" onRequestClose={onClose}>
-      {video ? <VideoScreen key={video.id} video={video} onClose={onClose} /> : null}
+    <Modal visible={Boolean(video)} transparent animationType="fade" statusBarTranslucent onRequestClose={onClose}>
+      <View style={styles.viewer}>
+        {video ? <VideoScreen key={video.id} video={video} onClose={onClose} /> : null}
+      </View>
     </Modal>
   );
 }
