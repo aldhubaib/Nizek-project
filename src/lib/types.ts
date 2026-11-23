@@ -221,6 +221,7 @@ export type LinkPreview = {
 
 export type Message = CardPayloads & {
   id: string;
+  clientMessageId?: string | null;
   authorId: string;
   authorName: string;
   authorImageUrl: string | null;
@@ -258,6 +259,7 @@ export type ThreadChanges = {
 /** What `POST …/messages` returns (the panel's MessageDTO). */
 export type SentMessage = {
   id: string;
+  clientMessageId?: string | null;
   taskId: string | null;
   projectId: string | null;
   conversationId: string | null;

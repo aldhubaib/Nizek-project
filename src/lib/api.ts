@@ -28,14 +28,29 @@ export class ApiError extends Error {
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+
 async function request<T>(
   path: string,
-  init: { method?: Method; body?: unknown; signal?: AbortSignal } = {},
+  init: { method?: Method; body?: unknown; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<T> {
   const cookie = await sessionCookie();
   const headers: Record<string, string> = { Accept: "application/json" };
   if (cookie) headers.Cookie = cookie;
   if (init.body !== undefined) headers["Content-Type"] = "application/json";
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutMs = init.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (init.signal) {
+    if (init.signal.aborted) controller.abort();
+    else init.signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
 
   let res: Response;
   try {
@@ -46,11 +61,15 @@ async function request<T>(
       // The cookie is attached by hand; letting fetch manage cookies as well
       // can replace it with a stale one.
       credentials: "omit",
-      signal: init.signal,
+      signal: controller.signal,
     });
   } catch (err) {
+    if (timedOut) throw new ApiError(0, "Request timed out. Check your connection.");
     if (err instanceof Error && err.name === "AbortError") throw err;
     throw new ApiError(0, `Can't reach ${API_URL}.`);
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener("abort", onExternalAbort);
   }
 
   if (!res.ok) {
@@ -86,7 +105,7 @@ export const api = {
     request<ThreadChanges>(`/api/mobile/threads/${enc(threadId)}/changes?since=${enc(since)}`),
   send: (
     threadId: string,
-    body: { body: string; replyToId?: string | null; attachments?: AttachmentInput[] },
+    body: { body: string; clientMessageId?: string | null; replyToId?: string | null; attachments?: AttachmentInput[] },
   ) =>
     request<{ message: SentMessage }>(`/api/mobile/threads/${enc(threadId)}/messages`, {
       method: "POST",
