@@ -81,6 +81,19 @@ export default function ChatScreen() {
   const t = useThread(threadId, messageId);
   const incomingDraft = useStagedShareDraft(threadId);
 
+  // Keep list renderItem free of `t` / typing so a typing tick only paints the header.
+  const byIdRef = useRef(t.byId);
+  const reactRef = useRef(t.react);
+  const discardRef = useRef(t.discard);
+  const retryRef = useRef(t.retry);
+  useLayoutEffect(() => {
+    byIdRef.current = t.byId;
+    reactRef.current = t.react;
+    discardRef.current = t.discard;
+    retryRef.current = t.retry;
+  }, [t.byId, t.react, t.discard, t.retry]);
+  const memberId = t.memberId;
+
   const listRef = useRef<FlatList<ListItem>>(null);
   // At the latest message. A send snaps there; it does not glide.
   const stickRef = useRef(!messageId);
@@ -438,17 +451,18 @@ export default function ChatScreen() {
     [actionTarget, t],
   );
 
-  const onPendingPress = useCallback(
-    (localId: string, failed: boolean, error?: string) => {
-      if (!failed) return;
-      Alert.alert("Not sent", error ?? "Couldn't send this message.", [
-        { text: "Delete", style: "destructive", onPress: () => t.discard(localId) },
-        { text: "Try again", onPress: () => t.retry(localId) },
-        { text: "Cancel", style: "cancel" },
-      ]);
-    },
-    [t],
-  );
+  const onPendingPress = useCallback((localId: string, failed: boolean, error?: string) => {
+    if (!failed) return;
+    Alert.alert("Not sent", error ?? "Couldn't send this message.", [
+      { text: "Delete", style: "destructive", onPress: () => discardRef.current(localId) },
+      { text: "Try again", onPress: () => retryRef.current(localId) },
+      { text: "Cancel", style: "cancel" },
+    ]);
+  }, []);
+
+  const onPressReaction = useCallback((mm: Message, emoji: string) => {
+    void reactRef.current(mm.id, emoji);
+  }, []);
 
   const goBack = useCallback(() => {
     if (router.canGoBack()) router.back();
@@ -456,6 +470,7 @@ export default function ChatScreen() {
   }, [router]);
 
   // ── Rendering ──────────────────────────────────────────────────────────────
+  // Deps intentionally omit `t` and typing — those change every typing tick.
   const renderItem = useCallback(
     ({ item }: { item: ListItem }) => {
       switch (item.type) {
@@ -477,10 +492,10 @@ export default function ChatScreen() {
           );
         case "card": {
           const m = item.message;
-          const card = cardFor(m, { memberId: t.memberId, isClient });
+          const card = cardFor(m, { memberId, isClient });
           if (!card) {
             // A kind this app doesn't know yet: show it as a normal bubble.
-            const outgoing = m.authorId === t.memberId;
+            const outgoing = m.authorId === memberId;
             return (
               <SwipeToReply enabled={canReply} onReply={() => startReply(m)}>
                 <MessageBubble
@@ -489,14 +504,14 @@ export default function ChatScreen() {
                   showAuthor={isGroup && !outgoing}
                   gutter={isGroup && !outgoing}
                   tail
-                  replyTo={m.replyToId ? (t.byId.get(m.replyToId) ?? null) : null}
+                  replyTo={m.replyToId ? (byIdRef.current.get(m.replyToId) ?? null) : null}
                   receipt={null}
                   seenBy={null}
-                  memberId={t.memberId}
+                  memberId={memberId}
                   showTaskRef={showTaskRef}
                   onLongPress={openActions}
                   onPressReply={jumpToMessage}
-                  onPressReaction={(mm, e) => void t.react(mm.id, e)}
+                  onPressReaction={onPressReaction}
                   onOpenMedia={setViewer}
                   find={searchQuery}
                   active={search.activeId === m.id}
@@ -510,9 +525,9 @@ export default function ChatScreen() {
                 <SystemCard
                   message={m}
                   card={card}
-                  memberId={t.memberId}
+                  memberId={memberId}
                   onLongPress={openActions}
-                  onPressReaction={(mm, e) => void t.react(mm.id, e)}
+                  onPressReaction={onPressReaction}
                   onOpenMedia={setViewer}
                 />
               </SwipeToReply>
@@ -523,7 +538,7 @@ export default function ChatScreen() {
           const o = item.item;
           const fake: Message = {
             id: o.localId,
-            authorId: t.memberId,
+            authorId: memberId,
             authorName: "You",
             authorImageUrl: null,
             body: o.body,
@@ -542,10 +557,10 @@ export default function ChatScreen() {
               outgoing
               showAuthor={false}
               tail={item.tail}
-              replyTo={o.replyToId ? (t.byId.get(o.replyToId) ?? null) : null}
+              replyTo={o.replyToId ? (byIdRef.current.get(o.replyToId) ?? null) : null}
               receipt={o.status === "failed" ? "failed" : "pending"}
               seenBy={null}
-              memberId={t.memberId}
+              memberId={memberId}
               onLongPress={() => onPendingPress(o.localId, o.status === "failed", o.error)}
               onPressReply={jumpToMessage}
               onPressReaction={NOOP}
@@ -589,14 +604,14 @@ export default function ChatScreen() {
                   showAuthor={item.showAuthor}
                   gutter={isGroup && !item.outgoing}
                   tail={item.tail}
-                  replyTo={m.replyToId ? (t.byId.get(m.replyToId) ?? null) : null}
+                  replyTo={m.replyToId ? (byIdRef.current.get(m.replyToId) ?? null) : null}
                   receipt={item.receipt}
                   seenBy={item.seenBy}
-                  memberId={t.memberId}
+                  memberId={memberId}
                   showTaskRef={showTaskRef}
                   onLongPress={openActions}
                   onPressReply={jumpToMessage}
-                  onPressReaction={(mm, e) => void t.react(mm.id, e)}
+                  onPressReaction={onPressReaction}
                   onOpenMedia={setViewer}
                   find={searchQuery}
                   active={search.activeId === m.id}
@@ -607,7 +622,21 @@ export default function ChatScreen() {
         }
       }
     },
-    [t, isGroup, isClient, showTaskRef, highlightId, openActions, jumpToMessage, onPendingPress, canReply, startReply, searchQuery, search.activeId],
+    [
+      memberId,
+      isGroup,
+      isClient,
+      showTaskRef,
+      highlightId,
+      openActions,
+      jumpToMessage,
+      onPendingPress,
+      onPressReaction,
+      canReply,
+      startReply,
+      searchQuery,
+      search.activeId,
+    ],
   );
 
   return (

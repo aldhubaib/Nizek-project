@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { firstName } from "@/lib/format";
 import { useChannel, useRealtime, userChannel } from "@/realtime/centrifugo";
 
@@ -65,10 +65,12 @@ export function useInboxTyping(): Record<string, string> {
     return () => clearInterval(t);
   }, []);
 
-  const labels: Record<string, string> = {};
-  for (const [threadId, typers] of Object.entries(map)) {
-    const label = labelFor(typers);
-    if (label) labels[threadId] = label;
-  }
-  return labels;
+  return useMemo(() => {
+    const labels: Record<string, string> = {};
+    for (const [threadId, typers] of Object.entries(map)) {
+      const label = labelFor(typers);
+      if (label) labels[threadId] = label;
+    }
+    return labels;
+  }, [map]);
 }

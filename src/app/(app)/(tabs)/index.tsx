@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -74,18 +74,52 @@ export default function ChatsScreen() {
     setPeek(thread);
   }, []);
 
-  const header = (
-    <View>
-      <View style={styles.titleBlock}>
-        <Text style={styles.largeTitle}>Chats</Text>
-      </View>
-      <Pressable onPress={() => router.push("/search")} accessibilityRole="button" accessibilityLabel="Search">
-        <View pointerEvents="none">
-          <SearchField value="" onChangeText={() => {}} placeholder="Search" />
+  const onSwipe = useCallback((threadId: string, openSwipe: boolean) => {
+    setSwipedId(openSwipe ? threadId : null);
+  }, []);
+
+  const clearSwipe = useCallback(() => setSwipedId(null), []);
+
+  // Typing ticks must not recreate renderItem — FlatList refreshes via extraData.
+  const typingRef = useRef(typing);
+  const swipedRef = useRef(swipedId);
+  useLayoutEffect(() => {
+    typingRef.current = typing;
+    swipedRef.current = swipedId;
+  }, [typing, swipedId]);
+
+  const renderItem = useCallback(
+    ({ item }: { item: InboxThread }) => (
+      <InboxListRow
+        thread={item}
+        typingLabel={typingRef.current[item.id] ?? null}
+        swiped={swipedRef.current === item.id}
+        onSwipe={onSwipe}
+        onPress={open}
+        onPeek={onPeek}
+        onUnreadAction={onUnreadAction}
+      />
+    ),
+    [onSwipe, open, onPeek, onUnreadAction],
+  );
+
+  const listExtra = useMemo(() => ({ swipedId, typing }), [swipedId, typing]);
+
+  const header = useMemo(
+    () => (
+      <View>
+        <View style={styles.titleBlock}>
+          <Text style={styles.largeTitle}>Chats</Text>
         </View>
-      </Pressable>
-      <FilterChips chips={chips} value={filter} onChange={setFilter} />
-    </View>
+        <Pressable onPress={() => router.push("/search")} accessibilityRole="button" accessibilityLabel="Search">
+          <View pointerEvents="none">
+            <SearchField value="" onChangeText={() => {}} placeholder="Search" />
+          </View>
+        </Pressable>
+        <FilterChips chips={chips} value={filter} onChange={setFilter} />
+      </View>
+    ),
+    [router, chips, filter],
   );
 
   const blocked = isLoading || (error != null && threads.length === 0);
@@ -95,18 +129,9 @@ export default function ChatsScreen() {
       {/* Chats are created on the Nizek panel; the app only shows them. */}
       <FlatList
         data={blocked ? [] : visible}
-        keyExtractor={(t) => t.id}
-        renderItem={({ item }) => (
-          <ChatRow
-            thread={item}
-            typingLabel={typing[item.id] ?? null}
-            swiped={swipedId === item.id}
-            onSwipe={(openSwipe) => setSwipedId(openSwipe ? item.id : null)}
-            onPress={open}
-            onPeek={onPeek}
-            onUnreadAction={onUnreadAction}
-          />
-        )}
+        keyExtractor={threadKey}
+        renderItem={renderItem}
+        extraData={listExtra}
         ListHeaderComponent={header}
         ItemSeparatorComponent={Separator}
         ListEmptyComponent={
@@ -139,13 +164,47 @@ export default function ChatsScreen() {
         }
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
-        onScrollBeginDrag={() => setSwipedId(null)}
+        onScrollBeginDrag={clearSwipe}
         initialNumToRender={14}
       />
       {peek ? <ChatPeek thread={peek} memberId={me.user.id} onClose={() => setPeek(null)} /> : null}
     </View>
   );
 }
+
+const threadKey = (t: InboxThread) => t.id;
+
+/** Keeps ChatRow memo effective: swipe callback identity is stable per thread id. */
+const InboxListRow = memo(function InboxListRow({
+  thread,
+  typingLabel,
+  swiped,
+  onSwipe,
+  onPress,
+  onPeek,
+  onUnreadAction,
+}: {
+  thread: InboxThread;
+  typingLabel: string | null;
+  swiped: boolean;
+  onSwipe: (threadId: string, open: boolean) => void;
+  onPress: (thread: InboxThread) => void;
+  onPeek: (thread: InboxThread) => void;
+  onUnreadAction: (thread: InboxThread) => void;
+}) {
+  const handleSwipe = useCallback((open: boolean) => onSwipe(thread.id, open), [onSwipe, thread.id]);
+  return (
+    <ChatRow
+      thread={thread}
+      typingLabel={typingLabel}
+      swiped={swiped}
+      onSwipe={handleSwipe}
+      onPress={onPress}
+      onPeek={onPeek}
+      onUnreadAction={onUnreadAction}
+    />
+  );
+});
 
 function Separator() {
   return <View style={styles.separator} />;
