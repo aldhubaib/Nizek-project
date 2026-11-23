@@ -10,6 +10,7 @@ import {
   View,
 } from "react-native";
 import { useRouter } from "expo-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GlassView } from "expo-glass-effect";
 import { Ionicons } from "@expo/vector-icons";
@@ -19,8 +20,11 @@ import { liquidGlass } from "@/components/liquid-glass";
 import { SearchField } from "@/components/SearchField";
 import { api } from "@/lib/api";
 import { formatInboxTime } from "@/lib/format";
-import type { FileSearchHit, FileSearchKind, InboxThread, MessageSearchHit } from "@/lib/types";
-import { useInbox } from "@/features/inbox/useInbox";
+import type { FileSearchHit, FileSearchKind, InboxThread, MessageSearchHit, Person } from "@/lib/types";
+import { filterPeople } from "@/features/inbox/filter-people";
+import { PEOPLE_QUERY_KEY } from "@/features/inbox/NewDmSheet";
+import { INBOX_QUERY_KEY, useInbox } from "@/features/inbox/useInbox";
+import { useIsClient } from "@/features/session/me";
 import { clearRecents, loadRecents, rememberRecent, type SearchRecent } from "@/features/search/recents";
 import { avatarSize, colors, radius, space, type } from "@/theme";
 import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
@@ -40,9 +44,12 @@ export default function SearchScreen() {
   const insets = useSafeAreaInsets();
   const voiceBarInset = useVoiceBarInset();
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const isClient = useIsClient();
   const { threads } = useInbox();
   const [query, setQuery] = useState("");
   const [recents, setRecents] = useState<SearchRecent[]>([]);
+  const [openingPersonId, setOpeningPersonId] = useState<string | null>(null);
   const [result, setResult] = useState<{
     q: string;
     hits: MessageSearchHit[];
@@ -59,6 +66,14 @@ export default function SearchScreen() {
   const [searchError, setSearchError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState<"messages" | "files" | null>(null);
   const seq = useRef(0);
+
+  const peopleQuery = useQuery({
+    queryKey: PEOPLE_QUERY_KEY,
+    queryFn: () => api.people(),
+    enabled: !isClient,
+    staleTime: 60_000,
+  });
+  const people = useMemo(() => peopleQuery.data?.people ?? [], [peopleQuery.data?.people]);
 
   useEffect(() => {
     void loadRecents().then(setRecents);
@@ -102,6 +117,11 @@ export default function SearchScreen() {
     return threads.filter((thread) => thread.name.toLowerCase().includes(needle)).slice(0, SHOWN);
   }, [threads, needle]);
 
+  const matchedPeople = useMemo(() => {
+    if (isClient || !needle) return [];
+    return filterPeople(people, q).slice(0, SHOWN);
+  }, [isClient, needle, people, q]);
+
   const remember = useCallback(async (item: SearchRecent) => {
     setRecents(await rememberRecent(item));
   }, []);
@@ -115,6 +135,24 @@ export default function SearchScreen() {
       });
     },
     [remember, router],
+  );
+
+  const openPerson = useCallback(
+    async (person: Person) => {
+      if (openingPersonId) return;
+      setOpeningPersonId(person.id);
+      try {
+        const { threadId } = await api.openDm(person.id);
+        await remember({ kind: "person", id: person.id });
+        void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY });
+        router.push({ pathname: "/chat/[threadId]", params: { threadId } });
+      } catch (err) {
+        setSearchError(err instanceof Error ? err.message : "Couldn't open chat");
+      } finally {
+        setOpeningPersonId(null);
+      }
+    },
+    [openingPersonId, remember, queryClient, router],
   );
 
   const hits = result.q === q ? result.hits : NO_HITS;
@@ -162,6 +200,7 @@ export default function SearchScreen() {
     showResults &&
     !searchError &&
     chats.length === 0 &&
+    matchedPeople.length === 0 &&
     files.length === 0 &&
     hits.length === 0 &&
     !pending;
@@ -189,6 +228,34 @@ export default function SearchScreen() {
         contentContainerStyle={{ paddingBottom: insets.bottom + space.xxl }}
       >
           <>
+            {matchedPeople.length > 0 ? (
+              <Section title="People">
+                {matchedPeople.map((person) => (
+                  <Pressable
+                    key={person.id}
+                    onPress={() => void openPerson(person)}
+                    disabled={openingPersonId != null}
+                    style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Message ${person.name}`}
+                  >
+                    <Avatar uri={person.imageUrl} name={person.name} size={44} />
+                    <View style={styles.rowBody}>
+                      <Text style={styles.rowTitle} numberOfLines={1}>
+                        {person.name}
+                      </Text>
+                      <Text style={styles.rowSub} numberOfLines={1}>
+                        {person.email}
+                      </Text>
+                    </View>
+                    {openingPersonId === person.id ? (
+                      <ActivityIndicator color={colors.primary} />
+                    ) : null}
+                  </Pressable>
+                ))}
+              </Section>
+            ) : null}
+
             {chats.length > 0 ? (
               <Section title="Chats">
                 {chats.map((thread) => (
@@ -311,7 +378,10 @@ export default function SearchScreen() {
         <Recents
           recents={recents}
           threads={threads}
+          people={people}
           onChat={(threadId) => openChat(threadId)}
+          onPerson={(person) => void openPerson(person)}
+          openingPersonId={openingPersonId}
           onClear={() => {
             void clearRecents().then(() => setRecents([]));
           }}
@@ -345,26 +415,38 @@ function Highlighted({ text, start, end }: { text: string; start: number; end: n
 function Recents({
   recents,
   threads,
+  people,
   onChat,
+  onPerson,
+  openingPersonId,
   onClear,
 }: {
   recents: SearchRecent[];
   threads: InboxThread[];
+  people: Person[];
   onChat: (threadId: string) => void;
+  onPerson: (person: Person) => void;
+  openingPersonId: string | null;
   onClear: () => void;
 }) {
   const insets = useSafeAreaInsets();
-  const rows = recents.flatMap((recent) => {
-    if (recent.kind !== "chat") return [];
-    const thread = threads.find((item) => item.id === recent.id);
-    return thread ? [thread] : [];
+  type RecentRow =
+    | { kind: "chat"; thread: InboxThread }
+    | { kind: "person"; person: Person };
+  const rows = recents.flatMap((recent): RecentRow[] => {
+    if (recent.kind === "chat") {
+      const thread = threads.find((item) => item.id === recent.id);
+      return thread ? [{ kind: "chat", thread }] : [];
+    }
+    const person = people.find((item) => item.id === recent.id);
+    return person ? [{ kind: "person", person }] : [];
   });
 
   if (rows.length === 0) {
     return (
       <View style={styles.emptyState}>
         <Ionicons name="search-outline" size={40} color={colors.textTertiary} />
-        <Text style={styles.hint}>Search for a chat, a file, or something that was said.</Text>
+        <Text style={styles.hint}>Search for a chat, a teammate, a file, or something that was said.</Text>
       </View>
     );
   }
@@ -380,36 +462,58 @@ function Recents({
         <Text style={styles.recentTitle}>Recent</Text>
         <ClearAll onPress={onClear} />
       </View>
-      {rows.map((thread) => (
-        <Pressable
-          key={thread.id}
-          onPress={() => onChat(thread.id)}
-          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-          accessibilityRole="button"
-          accessibilityLabel={thread.name}
-        >
-          <Avatar
-            uri={thread.logoUrl ?? thread.peerImageUrl}
-            name={thread.name}
-            color={thread.avatar}
-            size={avatarSize.row}
-            mark={thread.kind === "client" ? "people" : null}
-          />
-          <View style={styles.rowBody}>
-            <View style={styles.identity}>
-              <Text style={[styles.rowTitle, styles.identityName]} numberOfLines={1}>
-                {thread.name}
-              </Text>
-              {thread.kind === "client" ? <ClientChip /> : null}
+      {rows.map((row) =>
+        row.kind === "chat" ? (
+          <Pressable
+            key={`chat:${row.thread.id}`}
+            onPress={() => onChat(row.thread.id)}
+            style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+            accessibilityRole="button"
+            accessibilityLabel={row.thread.name}
+          >
+            <Avatar
+              uri={row.thread.logoUrl ?? row.thread.peerImageUrl}
+              name={row.thread.name}
+              color={row.thread.avatar}
+              size={avatarSize.row}
+              mark={row.thread.kind === "client" ? "people" : null}
+            />
+            <View style={styles.rowBody}>
+              <View style={styles.identity}>
+                <Text style={[styles.rowTitle, styles.identityName]} numberOfLines={1}>
+                  {row.thread.name}
+                </Text>
+                {row.thread.kind === "client" ? <ClientChip /> : null}
+              </View>
+              {row.thread.subtitle ? (
+                <Text style={styles.rowSub} numberOfLines={1}>
+                  {row.thread.subtitle}
+                </Text>
+              ) : null}
             </View>
-            {thread.subtitle ? (
-              <Text style={styles.rowSub} numberOfLines={1}>
-                {thread.subtitle}
+          </Pressable>
+        ) : (
+          <Pressable
+            key={`person:${row.person.id}`}
+            onPress={() => onPerson(row.person)}
+            disabled={openingPersonId != null}
+            style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+            accessibilityRole="button"
+            accessibilityLabel={`Message ${row.person.name}`}
+          >
+            <Avatar uri={row.person.imageUrl} name={row.person.name} size={avatarSize.row} />
+            <View style={styles.rowBody}>
+              <Text style={styles.rowTitle} numberOfLines={1}>
+                {row.person.name}
               </Text>
-            ) : null}
-          </View>
-        </Pressable>
-      ))}
+              <Text style={styles.rowSub} numberOfLines={1}>
+                {row.person.email}
+              </Text>
+            </View>
+            {openingPersonId === row.person.id ? <ActivityIndicator color={colors.primary} /> : null}
+          </Pressable>
+        ),
+      )}
     </View>
     </ScrollView>
   );

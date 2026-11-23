@@ -20,9 +20,13 @@ export async function loadRecents(): Promise<SearchRecent[]> {
 }
 
 /** Most recent first. Opening the same person or chat moves them to the front. */
+export function nextRecentList(prev: SearchRecent[], item: SearchRecent): SearchRecent[] {
+  return [item, ...prev.filter((row) => !(row.kind === item.kind && row.id === item.id))].slice(0, MAX);
+}
+
 export async function rememberRecent(item: SearchRecent): Promise<SearchRecent[]> {
   const prev = await loadRecents();
-  const next = [item, ...prev.filter((row) => !(row.kind === item.kind && row.id === item.id))].slice(0, MAX);
+  const next = nextRecentList(prev, item);
   await SecureStore.setItemAsync(KEY, JSON.stringify(next));
   return next;
 }
