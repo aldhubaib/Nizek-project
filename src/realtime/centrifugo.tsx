@@ -11,7 +11,7 @@ import {
 import { AppState, type AppStateStatus } from "react-native";
 import { Centrifuge, type Subscription } from "centrifuge";
 import { API_URL } from "@/lib/config";
-import { sessionCookie } from "@/lib/auth-client";
+import { notifyUnauthorized, sessionCookie } from "@/lib/auth-client";
 
 /**
  * One WebSocket to Centrifugo for the whole app (same server + channels the
@@ -76,6 +76,10 @@ async function fetchToken(channel?: string): Promise<string> {
     body: JSON.stringify(channel ? { channel } : {}),
     credentials: "omit",
   });
+  if (res.status === 401 || res.status === 403) {
+    void notifyUnauthorized(res.status);
+    throw new Error(`token ${res.status}`);
+  }
   if (!res.ok) throw new Error(`token ${res.status}`);
   const data = (await res.json()) as { token: string };
   return data.token;
@@ -188,10 +192,9 @@ export function RealtimeProvider({
         } catch {}
       });
     });
-    // After a gap: Centrifugo replays what it still has; whatever it could not
-    // replay is covered by each screen's "changes since" call.
+    // Every subscribe (first and recovery) asks screens to catch up. Centrifugo
+    // replays what it still has; `/changes` covers the rest.
     sub.on("subscribed", (ctx) => {
-      if (!ctx.wasRecovering) return;
       reconnectHandlers.forEach((h) => {
         try {
           h({ recovered: Boolean(ctx.recovered) });
@@ -263,14 +266,18 @@ export function useChannel(
     reconnectRef.current = onReconnect;
   });
 
+  const subscribe = rt?.subscribe;
+  const enabled = rt?.enabled;
   useEffect(() => {
-    if (!rt || !rt.enabled || !channel) return;
-    return rt.subscribe(
+    if (!subscribe || !enabled || !channel) return;
+    return subscribe(
       channel,
       (data) => handlerRef.current(data),
       (ctx) => reconnectRef.current?.(ctx),
     );
-  }, [rt, channel]);
+    // `connected` must stay out of this identity so background disconnect does
+    // not tear down subscriptions and lose Centrifugo stream recovery.
+  }, [subscribe, enabled, channel]);
 }
 
 export function userChannel(memberId: string): string {

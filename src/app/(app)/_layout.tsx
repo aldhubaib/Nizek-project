@@ -1,9 +1,10 @@
 import { useEffect } from "react";
 import { Redirect, Stack } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { authClient, signOut } from "@/lib/auth-client";
+import { authClient, notifyUnauthorized, onClearSessionCache } from "@/lib/auth-client";
 import { resolveCentrifugoWs } from "@/lib/config";
 import { ApiError } from "@/lib/api";
+import { clearAllOutboxes } from "@/features/thread/outbox-store";
 import { colors } from "@/theme";
 import { MeProvider, useMeQuery } from "@/features/session/me";
 import { RealtimeProvider } from "@/realtime/centrifugo";
@@ -22,14 +23,31 @@ export default function AppLayout() {
   const queryClient = useQueryClient();
   const me = useMeQuery(Boolean(session?.user));
 
+  useEffect(() => {
+    onClearSessionCache(() => {
+      clearAllOutboxes();
+      queryClient.clear();
+    });
+    return () => onClearSessionCache(null);
+  }, [queryClient]);
+
   // A session the server no longer accepts (blocked, deleted, signed out
   // elsewhere): drop the local copy so the sign-in screen shows.
   const status = me.error instanceof ApiError ? me.error.status : 0;
   useEffect(() => {
     if (status === 401 || status === 403) {
-      void signOut().then(() => queryClient.clear());
+      void notifyUnauthorized(status);
     }
-  }, [status, queryClient]);
+  }, [status]);
+
+  // Session became null while still on an app route (revoked elsewhere).
+  useEffect(() => {
+    if (isPending) return;
+    if (!session?.user) {
+      clearAllOutboxes();
+      queryClient.clear();
+    }
+  }, [isPending, session?.user, queryClient]);
 
   if (isPending) return <Splash />;
   if (!session?.user) return <Redirect href="/sign-in" />;

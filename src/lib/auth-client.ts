@@ -62,17 +62,50 @@ export function onBeforeSignOut(fn: (() => Promise<void>) | null): void {
   beforeSignOut = fn;
 }
 
+/** Clears React Query after the session is gone (registered by the app shell). */
+let clearSessionCache: (() => void) | null = null;
+export function onClearSessionCache(fn: (() => void) | null): void {
+  clearSessionCache = fn;
+}
+
+let signOutInFlight: Promise<void> | null = null;
+
+/**
+ * One exit path for Settings, expired sessions, API 401s, and Centrifugo token
+ * failures. Single-flight so concurrent 401s do not race the cookie wipe.
+ */
 export async function signOut(): Promise<void> {
-  if (beforeSignOut) {
-    try {
-      await Promise.race([beforeSignOut(), new Promise((r) => setTimeout(r, 4000))]);
-    } catch {
-      // Best effort; the server also drops the token on its next failed send.
+  if (signOutInFlight) return signOutInFlight;
+  signOutInFlight = (async () => {
+    if (beforeSignOut) {
+      try {
+        await Promise.race([beforeSignOut(), new Promise((r) => setTimeout(r, 4000))]);
+      } catch {
+        // Best effort; the server also drops the token on its next failed send.
+      }
     }
-  }
-  try {
-    await authClient.signOut();
-  } catch {
-    // The server session may already be gone; local state is cleared either way.
-  }
+    try {
+      await authClient.signOut();
+    } catch {
+      // The server session may already be gone; local state is cleared either way.
+    }
+    try {
+      // App shell registers outbox wipe + React Query clear here.
+      clearSessionCache?.();
+    } catch {
+      // Cache clear must not block reaching the sign-in screen.
+    }
+  })().finally(() => {
+    signOutInFlight = null;
+  });
+  return signOutInFlight;
+}
+
+/**
+ * Route auth failures from API/realtime into the same signOut path. Ignores
+ * non-auth statuses so callers can pass any status blindly.
+ */
+export function notifyUnauthorized(status: number): Promise<void> {
+  if (status !== 401 && status !== 403) return Promise.resolve();
+  return signOut();
 }

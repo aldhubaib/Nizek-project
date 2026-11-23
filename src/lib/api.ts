@@ -1,6 +1,6 @@
 import { File } from "expo-file-system";
 import { API_URL } from "./config";
-import { sessionCookie } from "./auth-client";
+import { notifyUnauthorized, sessionCookie } from "./auth-client";
 import type {
   AttachmentInput,
   FileSearchHit,
@@ -73,6 +73,9 @@ async function request<T>(
   }
 
   if (!res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      void notifyUnauthorized(res.status);
+    }
     let message = `Request failed (${res.status})`;
     try {
       const data = (await res.json()) as { error?: string };

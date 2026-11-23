@@ -1,6 +1,5 @@
 import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useQueryClient } from "@tanstack/react-query";
 import { Ionicons } from "@expo/vector-icons";
 import { signOut } from "@/lib/auth-client";
 import { API_URL, APP_VERSION } from "@/lib/config";
@@ -18,7 +17,6 @@ export default function SettingsScreen() {
   const voiceBarInset = useVoiceBarInset();
   const me = useMe();
   const rt = useRealtime();
-  const queryClient = useQueryClient();
 
   const confirmSignOut = () => {
     Alert.alert("Log out?", "You'll need to sign in with Google again.", [
@@ -26,7 +24,7 @@ export default function SettingsScreen() {
       {
         text: "Log out",
         style: "destructive",
-        onPress: () => void signOut().then(() => queryClient.clear()),
+        onPress: () => void signOut(),
       },
     ]);
   };
