@@ -27,7 +27,7 @@ export class ApiError extends Error {
   }
 }
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
 
@@ -74,15 +74,15 @@ async function request<T>(
   }
 
   if (!res.ok) {
-    if (res.status === 401 || res.status === 403) {
-      void notifyUnauthorized(res.status);
-    }
     let message = `Request failed (${res.status})`;
     try {
       const data = (await res.json()) as { error?: string };
       if (data?.error) message = data.error;
     } catch {
       // Non-JSON error body — keep the generic message.
+    }
+    if (res.status === 401 || message === "ACCOUNT_BLOCKED") {
+      void notifyUnauthorized(res.status, message);
     }
     throw new ApiError(res.status, message);
   }
@@ -124,6 +124,11 @@ export const api = {
     request<{ ok: true }>(`/api/mobile/threads/${enc(threadId)}/delivered`, { method: "POST" }),
   markUnread: (threadId: string) =>
     request<{ ok: true }>(`/api/mobile/threads/${enc(threadId)}/unread`, { method: "POST" }),
+  setNotificationLevel: (threadId: string, level: "all" | "mentions" | "none") =>
+    request<{ level: "all" | "mentions" | "none" }>(
+      `/api/mobile/threads/${enc(threadId)}/notifications`,
+      { method: "PUT", body: { level } },
+    ),
   typing: (threadId: string) =>
     request<{ ok: true }>(`/api/mobile/threads/${enc(threadId)}/typing`, { method: "POST" }),
   threadMedia: (threadId: string, cursor: { before: string; beforeId: string } | null) => {

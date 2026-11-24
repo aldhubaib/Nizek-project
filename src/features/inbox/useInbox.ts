@@ -116,6 +116,12 @@ export function useInbox() {
                     lastAuthor: fromMe ? "You" : ev.lastAuthor,
                     lastAt: ev.lastAt,
                     unread: fromMe || viewing ? t.unread : t.unread + 1,
+                    mentionUnread:
+                      fromMe || viewing
+                        ? t.mentionUnread
+                        : ev.mentionedIds?.includes(memberId)
+                          ? true
+                          : t.mentionUnread,
                   }
                 : t,
             ),
@@ -129,12 +135,18 @@ export function useInbox() {
           ev.linkUrls.map((u) => threadIdFromLinkUrl(String(u))).filter((x): x is string => Boolean(x)),
         );
         if (ids.size === 0) return;
-        patch((threads) => threads.map((t) => (ids.has(t.id) ? { ...t, unread: 0, markedUnread: false } : t)));
+        patch((threads) =>
+          threads.map((t) =>
+            ids.has(t.id) ? { ...t, unread: 0, markedUnread: false, mentionUnread: false } : t,
+          ),
+        );
         return;
       }
 
       if (ev.type === "notification.read-all") {
-        patch((threads) => threads.map((t) => ({ ...t, unread: 0, markedUnread: false })));
+        patch((threads) =>
+          threads.map((t) => ({ ...t, unread: 0, markedUnread: false, mentionUnread: false })),
+        );
       }
     },
     () => void syncChanges(),
@@ -145,7 +157,9 @@ export function useInbox() {
     (threadId: string) => {
       patch((threads) =>
         threads.map((t) =>
-          t.id === threadId && (t.unread > 0 || t.markedUnread) ? { ...t, unread: 0, markedUnread: false } : t,
+          t.id === threadId && (t.unread > 0 || t.markedUnread || t.mentionUnread)
+            ? { ...t, unread: 0, markedUnread: false, mentionUnread: false }
+            : t,
         ),
       );
     },

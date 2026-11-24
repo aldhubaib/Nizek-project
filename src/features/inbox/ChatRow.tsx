@@ -63,7 +63,7 @@ export const ChatRow = memo(function ChatRow({
         onLongPress={() => onPeek(thread)}
         delayLongPress={350}
         accessibilityRole="button"
-        accessibilityLabel={`${thread.name}${client ? ", client chat" : ""}, ${thread.unread > 0 ? `${thread.unread} unread` : thread.markedUnread ? "marked unread" : "no unread"}`}
+        accessibilityLabel={`${thread.name}${client ? ", client chat" : ""}${thread.notifications === "none" ? ", muted" : ""}, ${thread.unread > 0 ? `${thread.unread} unread` : thread.markedUnread ? "marked unread" : "no unread"}${thread.mentionUnread ? ", mentions you" : ""}`}
         style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
       >
         <Avatar
@@ -102,6 +102,10 @@ export const ChatRow = memo(function ChatRow({
               {thread.inactive ? (
                 <Ionicons name="lock-closed" size={14} color={colors.textTertiary} />
               ) : null}
+              {thread.notifications === "none" ? (
+                <Ionicons name="notifications-off-outline" size={16} color={colors.textTertiary} />
+              ) : null}
+              {thread.mentionUnread ? <Text style={styles.mentionMark}>@</Text> : null}
               <UnreadBadge count={thread.unread} dot={thread.markedUnread === true && thread.unread <= 0} />
             </View>
           </View>
@@ -133,4 +137,5 @@ const styles = StyleSheet.create({
   previewSlot: { flex: 1, height: PREVIEW_LINE_HEIGHT * 2 },
   preview: { ...type.subhead, color: colors.textSecondary, lineHeight: PREVIEW_LINE_HEIGHT },
   trailing: { flexDirection: "row", alignItems: "center", gap: space.xs, paddingTop: 1 },
+  mentionMark: { ...type.subhead, color: colors.primary, fontWeight: "700" },
 });

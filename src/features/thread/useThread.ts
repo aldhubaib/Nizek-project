@@ -285,7 +285,13 @@ export function useThread(threadId: string, focusMessageId?: string) {
   const markRead = useCallback(() => {
     if (AppState.currentState !== "active") return;
     queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) =>
-      prev ? prev.map((t) => (t.id === threadId && t.unread > 0 ? { ...t, unread: 0 } : t)) : prev,
+      prev
+        ? prev.map((t) =>
+            t.id === threadId && (t.unread > 0 || t.mentionUnread)
+              ? { ...t, unread: 0, mentionUnread: false }
+              : t,
+          )
+        : prev,
     );
     void api.markRead(threadId).catch(() => {});
   }, [threadId, queryClient]);

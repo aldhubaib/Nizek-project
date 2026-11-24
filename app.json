@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "Nizek",
-    "slug": "nizek-mobile",
+    "slug": "nizekos",
     "version": "0.1.0",
     "scheme": "nizek",
     "orientation": "portrait",
@@ -79,6 +79,12 @@
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "owner": "azizalessas-team",
+    "extra": {
+      "eas": {
+        "projectId": "f3977f36-a407-4673-8fb6-94d2bfd90cda"
+      }
     }
   }
 }
