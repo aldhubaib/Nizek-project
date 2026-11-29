@@ -2,6 +2,7 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "r
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Ionicons } from "@expo/vector-icons";
 import { colors, space, type } from "@/theme";
 import type { InboxThread } from "@/lib/types";
 import { inboxAttention, useInbox } from "@/features/inbox/useInbox";
@@ -9,6 +10,7 @@ import { useInboxTyping } from "@/features/inbox/useInboxTyping";
 import { ChatRow } from "@/features/inbox/ChatRow";
 import { ChatPeek } from "@/features/inbox/ChatPeek";
 import { FilterChips, type ChipDef, type InboxFilter } from "@/features/inbox/FilterChips";
+import { NewDmSheet } from "@/features/inbox/NewDmSheet";
 import { SearchField } from "@/components/SearchField";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { useIsClient, useMe } from "@/features/session/me";
@@ -25,6 +27,7 @@ export default function ChatsScreen() {
   const [filter, setFilter] = useState<InboxFilter>("all");
   const [swipedId, setSwipedId] = useState<string | null>(null);
   const [peek, setPeek] = useState<InboxThread | null>(null);
+  const [newDmOpen, setNewDmOpen] = useState(false);
 
   const chips = useMemo<ChipDef[]>(() => {
     const list: ChipDef[] = [{ id: "all", label: "All" }];
@@ -110,6 +113,17 @@ export default function ChatsScreen() {
       <View>
         <View style={styles.titleBlock}>
           <Text style={styles.largeTitle}>Chats</Text>
+          {!isClient ? (
+            <Pressable
+              onPress={() => setNewDmOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="New message"
+              hitSlop={8}
+              style={styles.compose}
+            >
+              <Ionicons name="create-outline" size={24} color={colors.primary} />
+            </Pressable>
+          ) : null}
         </View>
         <Pressable onPress={() => router.push("/search")} accessibilityRole="button" accessibilityLabel="Search">
           <View pointerEvents="none">
@@ -119,7 +133,7 @@ export default function ChatsScreen() {
         <FilterChips chips={chips} value={filter} onChange={setFilter} />
       </View>
     ),
-    [router, chips, filter],
+    [router, chips, filter, isClient],
   );
 
   const blocked = isLoading || (error != null && threads.length === 0);
@@ -168,6 +182,7 @@ export default function ChatsScreen() {
         initialNumToRender={14}
       />
       {peek ? <ChatPeek thread={peek} memberId={me.user.id} onClose={() => setPeek(null)} /> : null}
+      {!isClient ? <NewDmSheet visible={newDmOpen} onClose={() => setNewDmOpen(false)} /> : null}
     </View>
   );
 }
@@ -224,11 +239,20 @@ function unreadChats(threads: InboxThread[], match: (thread: InboxThread) => boo
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.screen },
   titleBlock: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     paddingHorizontal: space.lg,
     paddingTop: space.sm,
     paddingBottom: space.md,
   },
-  largeTitle: { ...type.largeTitle, color: colors.textPrimary },
+  largeTitle: { ...type.largeTitle, color: colors.textPrimary, flexShrink: 1 },
+  compose: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.separator, marginLeft: 80 },
   emptyList: { flexGrow: 1 },
 });
