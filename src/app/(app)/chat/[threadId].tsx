@@ -43,6 +43,8 @@ import { useIsClient } from "@/features/session/me";
 import { formatCardShareText, shareAttachment, shareText } from "@/features/share/export";
 import { useStagedShareDraft } from "@/features/share/draft-handoff";
 import { isVideoAttachment } from "@/features/thread/cards";
+import { forwardPayloadOf } from "@/features/thread/forward-payload";
+import { stageForwardPayload } from "@/features/thread/forward-handoff";
 import { isVoiceAttachment, unplayableHere } from "@/features/voice/VoiceMessage";
 import { useVoiceActions, type QueueItem } from "@/features/voice/playback";
 import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
@@ -417,6 +419,15 @@ export default function ChatScreen() {
           }
           break;
         }
+        case "forward": {
+          const payload = forwardPayloadOf(m);
+          if (!payload) break;
+          afterModalDismiss(() => {
+            stageForwardPayload(payload);
+            router.push("/forward");
+          });
+          break;
+        }
         case "star":
           void t.toggleImportant(m.id);
           break;
@@ -428,7 +439,7 @@ export default function ChatScreen() {
           break;
       }
     },
-    [actionTarget, t, isClient, setMode, showCopied, exportText, exportAttachment, afterModalDismiss],
+    [actionTarget, t, isClient, setMode, showCopied, exportText, exportAttachment, afterModalDismiss, router],
   );
 
   const deleteHeld = useCallback(

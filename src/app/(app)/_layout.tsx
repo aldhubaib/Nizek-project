@@ -94,6 +94,7 @@ export default function AppLayout() {
                 options={{ animation: "slide_from_right", gestureEnabled: true }}
               />
               <Stack.Screen name="share" options={{ animation: "slide_from_bottom" }} />
+              <Stack.Screen name="forward" options={{ animation: "slide_from_bottom" }} />
             </Stack>
             <VoiceMiniPlayer />
           </VoicePlaybackProvider>
