@@ -51,6 +51,8 @@ import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
 
 /** Height of the floating capsule, so the last message and the jump button clear it. */
 const COMPOSER_PILL = 48;
+/** How long the scrolling date stays up after the finger stops. */
+const DATE_IDLE_MS = 1000;
 const VIEWABILITY = { itemVisiblePercentThreshold: 30 };
 const NOOP = () => {};
 const rowKeyOf = (it: ListItem) => (it.type === "message" ? it.rowKey : it.key);
@@ -152,7 +154,6 @@ export default function ChatScreen() {
         peerReads: t.peerReads,
         peerDeliveries: t.peerDeliveries,
         peerCount: t.meta?.peerMemberIds.length ?? 0,
-        memberNames: t.meta?.memberNames ?? {},
         unreadMarker: t.unreadMarker,
       }),
     [t.messages, t.outbox, t.rowKeys, t.memberId, isGroup, t.peerReads, t.peerDeliveries, t.meta, t.unreadMarker],
@@ -195,7 +196,7 @@ export default function ChatScreen() {
   const revealDate = useCallback(() => {
     setDateOn(true);
     if (dateTimer.current) clearTimeout(dateTimer.current);
-    dateTimer.current = setTimeout(() => setDateOn(false), 3000);
+    dateTimer.current = setTimeout(() => setDateOn(false), DATE_IDLE_MS);
   }, []);
 
   useEffect(
@@ -518,7 +519,6 @@ export default function ChatScreen() {
                   tail
                   replyTo={m.replyToId ? (byIdRef.current.get(m.replyToId) ?? null) : null}
                   receipt={null}
-                  seenBy={null}
                   memberId={memberId}
                   showTaskRef={showTaskRef}
                   onLongPress={openActions}
@@ -571,7 +571,6 @@ export default function ChatScreen() {
               tail={item.tail}
               replyTo={o.replyToId ? (byIdRef.current.get(o.replyToId) ?? null) : null}
               receipt={o.status === "failed" ? "failed" : "pending"}
-              seenBy={null}
               memberId={memberId}
               onLongPress={() => onPendingPress(o.localId, o.status === "failed", o.error)}
               onPressReply={jumpToMessage}
@@ -618,7 +617,6 @@ export default function ChatScreen() {
                   tail={item.tail}
                   replyTo={m.replyToId ? (byIdRef.current.get(m.replyToId) ?? null) : null}
                   receipt={item.receipt}
-                  seenBy={item.seenBy}
                   memberId={memberId}
                   showTaskRef={showTaskRef}
                   onLongPress={openActions}

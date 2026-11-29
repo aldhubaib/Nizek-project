@@ -2,7 +2,6 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "r
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
 import { colors, space, type } from "@/theme";
 import type { InboxThread } from "@/lib/types";
 import { inboxAttention, useInbox } from "@/features/inbox/useInbox";
@@ -114,15 +113,7 @@ export default function ChatsScreen() {
         <View style={styles.titleBlock}>
           <Text style={styles.largeTitle}>Chats</Text>
           {!isClient ? (
-            <Pressable
-              onPress={() => setNewDmOpen(true)}
-              accessibilityRole="button"
-              accessibilityLabel="New message"
-              hitSlop={8}
-              style={styles.compose}
-            >
-              <Ionicons name="create-outline" size={24} color={colors.primary} />
-            </Pressable>
+            <NewMessageButton onPress={() => setNewDmOpen(true)} />
           ) : null}
         </View>
         <Pressable onPress={() => router.push("/search")} accessibilityRole="button" accessibilityLabel="Search">
@@ -225,6 +216,24 @@ function Separator() {
   return <View style={styles.separator} />;
 }
 
+/** Filled plus. 32pt so it stays inside the 34pt Chats title. Hit slop keeps a 44pt target. */
+function NewMessageButton({ onPress }: { onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel="New message"
+      hitSlop={6}
+      style={({ pressed }) => [styles.compose, pressed && styles.composePressed]}
+    >
+      <View style={styles.plus}>
+        <View style={styles.plusBar} />
+        <View style={[styles.plusBar, styles.plusBarVertical]} />
+      </View>
+    </Pressable>
+  );
+}
+
 /** A person-to-person chat. Comment threads share the direct kind and stay out of DMs. */
 function isDirectMessage(thread: InboxThread): boolean {
   return thread.oneToOne === true;
@@ -248,10 +257,30 @@ const styles = StyleSheet.create({
   },
   largeTitle: { ...type.largeTitle, color: colors.textPrimary, flexShrink: 1 },
   compose: {
-    minWidth: 44,
-    minHeight: 44,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: "center",
     justifyContent: "center",
+    backgroundColor: colors.primary,
+  },
+  composePressed: { opacity: 0.72 },
+  plus: {
+    width: 14,
+    height: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  plusBar: {
+    position: "absolute",
+    width: 14,
+    height: 2.5,
+    borderRadius: 1.25,
+    backgroundColor: colors.primaryText,
+  },
+  plusBarVertical: {
+    width: 2.5,
+    height: 14,
   },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.separator, marginLeft: 80 },
   emptyList: { flexGrow: 1 },

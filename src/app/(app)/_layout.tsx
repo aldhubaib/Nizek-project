@@ -34,11 +34,12 @@ export default function AppLayout() {
   // A session the server no longer accepts (blocked, deleted, signed out
   // elsewhere): drop the local copy so the sign-in screen shows.
   const status = me.error instanceof ApiError ? me.error.status : 0;
+  const sessionMessage = me.error instanceof Error ? me.error.message : "";
   useEffect(() => {
-    if (status === 401 || status === 403) {
-      void notifyUnauthorized(status);
+    if (status === 401 || sessionMessage === "ACCOUNT_BLOCKED") {
+      void notifyUnauthorized(status, sessionMessage);
     }
-  }, [status]);
+  }, [status, sessionMessage]);
 
   // Session became null while still on an app route (revoked elsewhere).
   useEffect(() => {

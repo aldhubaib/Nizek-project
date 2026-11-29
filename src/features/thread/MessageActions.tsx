@@ -179,7 +179,6 @@ export function MessageActions({
                   gutter={target.gutter}
                   replyTo={target.replyTo}
                   receipt={target.receipt}
-                  seenBy={target.seenBy}
                   memberId={memberId}
                   showTaskRef={target.showTaskRef}
                   forceExpanded={target.expanded}

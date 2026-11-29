@@ -1,7 +1,9 @@
 import { type ReactNode } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { useSheetMotion } from "@/components/sheet-motion";
 import { colors, radius, space, type } from "@/theme";
 
 /**
@@ -18,12 +20,17 @@ export function Sheet({
   children: ReactNode;
 }) {
   const insets = useSafeAreaInsets();
+  const { mounted, backdropStyle, sheetStyle } = useSheetMotion(visible);
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close" />
-      <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, space.lg) }]}>
-        <View style={styles.grabber} />
-        {children}
+    <Modal visible={mounted} transparent animationType="none" onRequestClose={onClose} statusBarTranslucent>
+      <View style={styles.fill}>
+        <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, backdropStyle]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
+        </Animated.View>
+        <Animated.View style={[styles.sheet, sheetStyle, { paddingBottom: Math.max(insets.bottom, space.lg) }]}>
+          <View style={styles.grabber} />
+          {children}
+        </Animated.View>
       </View>
     </Modal>
   );
@@ -61,7 +68,8 @@ export function SheetSeparator() {
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: colors.overlay },
+  fill: { flex: 1, justifyContent: "flex-end" },
+  backdrop: { backgroundColor: colors.overlay },
   sheet: {
     backgroundColor: colors.surface,
     borderTopLeftRadius: radius.lg,
