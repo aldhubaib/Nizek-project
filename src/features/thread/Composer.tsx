@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import {
   Alert,
   Keyboard,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -198,7 +199,8 @@ function GrowingInput({
     () => (value.length > 0 && mentionNames.length > 0 ? splitMentions(value, mentionNames) : null),
     [value, mentionNames],
   );
-  const hasStyledMentions = Boolean(parts && parts.some((p) => p.mention));
+  // Android IMEs break when TextInput children flip controlled and uncontrolled mid-composition.
+  const hasStyledMentions = Platform.OS === "ios" && Boolean(parts && parts.some((p) => p.mention));
 
   const onTextLayout = (e: TextLayoutEvent) => {
     const laid = e.nativeEvent.lines;
@@ -440,7 +442,7 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
   // Native iOS callout menu ("Paste" right next to Select / Copy) attaches
   // copied screenshots and images directly into the composer tray.
   useEffect(() => {
-    if (mode.kind !== "new") return;
+    if (Platform.OS !== "ios" || mode.kind !== "new") return;
     const sub = addNativeImagePasteListener((img) => {
       addFiles([
         {

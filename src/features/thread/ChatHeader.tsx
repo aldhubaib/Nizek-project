@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
 import type { ReactNode } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import RawMaskedView from "@react-native-masked-view/masked-view";
@@ -49,6 +49,15 @@ const BOTTOM_MASK = "linear-gradient(to bottom, transparent 0%, black 100%)";
  */
 export function EdgeFade({ edge }: { edge: "top" | "bottom" }) {
   const top = edge === "top";
+  // Android BlurView clips this fade. A solid shade is the same edge, without the blur view.
+  if (Platform.OS === "android") {
+    return (
+      <View
+        pointerEvents="none"
+        style={[styles.edge, styles.edgeFill, { experimental_backgroundImage: top ? TOP_SHADE : BOTTOM_SHADE }]}
+      />
+    );
+  }
   return (
     <View pointerEvents="none" style={styles.edge}>
       <MaskedView

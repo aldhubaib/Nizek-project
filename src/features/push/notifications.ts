@@ -125,6 +125,7 @@ export function projectId(): string | null {
   );
 }
 
+/** A real phone can register an Expo push token. Emulators can still show the permission dialog. */
 export function isPushSupportedHere(): boolean {
   return Device.isDevice && Platform.OS !== "web";
 }

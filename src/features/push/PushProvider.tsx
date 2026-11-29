@@ -75,9 +75,7 @@ export function usePush(): PushContextValue {
 export function PushProvider({ children }: { children: ReactNode }) {
   const rt = useRealtime();
   const memberId = rt?.memberId ?? "";
-  const [status, setStatus] = useState<PushStatus>(() =>
-    isPushSupportedHere() ? "undetermined" : "unsupported",
-  );
+  const [status, setStatus] = useState<PushStatus>("undetermined");
   const registeredTokenRef = useRef<string | null>(null);
 
   const registerToken = useCallback(async (token: string) => {
@@ -95,14 +93,18 @@ export function PushProvider({ children }: { children: ReactNode }) {
 
   const sync = useCallback(
     async (ask: boolean) => {
-      // Simulators never get a token; the initial status already says so.
-      if (!isPushSupportedHere()) return;
       try {
         await ensureAndroidChannel();
         let perm = await currentPermission();
         if (perm === "undetermined" && ask) perm = await askPermission();
         if (perm !== "granted") {
           setStatus(perm);
+          return;
+        }
+        // The OS dialog is separate from a deliverable token. Emulators and
+        // simulators can allow notifications, then stop here.
+        if (!isPushSupportedHere()) {
+          setStatus("granted");
           return;
         }
         const token = await fetchExpoToken();
