@@ -14,6 +14,7 @@ import type {
   ReactionSummary,
   SentMessage,
   ThreadChanges,
+  ThreadLinkPage,
   ThreadMediaPage,
   ThreadResponse,
 } from "./types";
@@ -131,15 +132,29 @@ export const api = {
     ),
   typing: (threadId: string) =>
     request<{ ok: true }>(`/api/mobile/threads/${enc(threadId)}/typing`, { method: "POST" }),
-  threadMedia: (threadId: string, cursor: { before: string; beforeId: string } | null) => {
+  threadMedia: (
+    threadId: string,
+    kind: "media" | "docs",
+    cursor: { before: string; beforeId: string } | null,
+  ) => {
+    const params = new URLSearchParams({ kind });
+    if (cursor) {
+      params.set("before", cursor.before);
+      params.set("beforeId", cursor.beforeId);
+    }
+    return request<ThreadMediaPage>(
+      `/api/mobile/threads/${enc(threadId)}/media?${params.toString()}`,
+    );
+  },
+  threadLinks: (threadId: string, cursor: { before: string; beforeId: string } | null) => {
     const params = new URLSearchParams();
     if (cursor) {
       params.set("before", cursor.before);
       params.set("beforeId", cursor.beforeId);
     }
     const q = params.toString();
-    return request<ThreadMediaPage>(
-      `/api/mobile/threads/${enc(threadId)}/media${q ? `?${q}` : ""}`,
+    return request<ThreadLinkPage>(
+      `/api/mobile/threads/${enc(threadId)}/links${q ? `?${q}` : ""}`,
     );
   },
 
@@ -162,7 +177,10 @@ export const api = {
     request<{ important: boolean }>(`/api/mobile/messages/${enc(messageId)}/important`, {
       method: "POST",
     }),
-  important: () => request<{ messages: ImportantMessage[] }>("/api/mobile/important"),
+  important: (threadId?: string) => {
+    const q = threadId ? `?thread=${encodeURIComponent(threadId)}` : "";
+    return request<{ messages: ImportantMessage[] }>(`/api/mobile/important${q}`);
+  },
 
   people: () => request<{ people: Person[] }>("/api/mobile/people"),
   openDm: (memberId: string) =>

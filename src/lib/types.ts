@@ -138,7 +138,21 @@ export type ThreadMediaItem = {
   contentType: string | null;
   sizeBytes: number | null;
   isImage: boolean;
+  isVideo: boolean;
   createdAt: string;
+};
+
+export type ThreadLink = {
+  id: string;
+  messageId: string;
+  url: string;
+  host: string;
+  createdAt: string;
+};
+
+export type ThreadLinkPage = {
+  items: ThreadLink[];
+  hasMore: boolean;
 };
 
 export type ThreadMediaPage = {

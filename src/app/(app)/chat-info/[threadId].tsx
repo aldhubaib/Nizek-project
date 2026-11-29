@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
+  ActionSheetIOS,
   ActivityIndicator,
   Alert,
   FlatList,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -11,27 +13,55 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { GlassView } from "expo-glass-effect";
 import { Avatar } from "@/components/Avatar";
 import { ClientChip } from "@/components/ClientChip";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
+import { liquidGlass } from "@/components/liquid-glass";
 import { api } from "@/lib/api";
-import type { Attachment, InboxThread, Message, ThreadMediaItem, ThreadMeta } from "@/lib/types";
+import { formatBytes, formatInboxTime } from "@/lib/format";
+import { openUrl } from "@/lib/panel-links";
+import type {
+  Attachment,
+  ImportantMessage,
+  InboxThread,
+  Message,
+  ThreadLink,
+  ThreadLinkPage,
+  ThreadMediaItem,
+  ThreadMediaPage,
+  ThreadMeta,
+} from "@/lib/types";
 import { INBOX_QUERY_KEY } from "@/features/inbox/useInbox";
+import { previewAttachment } from "@/features/share/export";
 import { useIsClient, useMe } from "@/features/session/me";
 import { MediaViewer, type MediaOpen } from "@/features/thread/MediaViewer";
 import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
 import { avatarSize, colors, memberColor, radius, space, type } from "@/theme";
 
 type NotifyLevel = "all" | "mentions" | "none";
+type SharedTab = "media" | "links" | "docs";
+type Cursor = { before: string; beforeId: string } | null;
 
 const NOTIFY_LEVELS: { id: NotifyLevel; label: string }[] = [
   { id: "all", label: "All messages" },
   { id: "mentions", label: "Mentions" },
   { id: "none", label: "Mute" },
 ];
+
+const SHARED_TABS: { id: SharedTab; label: string }[] = [
+  { id: "media", label: "Media" },
+  { id: "links", label: "Links" },
+  { id: "docs", label: "Docs" },
+];
+
+/** How many rows to show before "See all". Media is two rows of three. */
+const MEMBER_PREVIEW = 6;
+const MEDIA_PREVIEW = 6;
+const ROW_PREVIEW = 4;
 
 type MemberRow = {
   id: string;
@@ -41,6 +71,20 @@ type MemberRow = {
   isSelf: boolean;
 };
 
+type InfoRow =
+  | { key: string; kind: "hero" }
+  | { key: string; kind: "heading"; title: string }
+  | { key: string; kind: "member"; member: MemberRow }
+  | { key: string; kind: "tabs" }
+  | { key: string; kind: "status"; label: string; onPress?: () => void }
+  | { key: string; kind: "media"; items: { item: ThreadMediaItem; index: number }[] }
+  | { key: string; kind: "doc"; item: ThreadMediaItem }
+  | { key: string; kind: "link"; item: ThreadLink }
+  | { key: string; kind: "fold"; label: string; onPress: () => void }
+  | { key: string; kind: "more" }
+  | { key: string; kind: "notify" }
+  | { key: string; kind: "star"; message: ImportantMessage };
+
 export default function ChatInfoScreen() {
   const { threadId: raw } = useLocalSearchParams<{ threadId: string }>();
   const threadId = Array.isArray(raw) ? raw[0] : raw;
@@ -49,10 +93,19 @@ export default function ChatInfoScreen() {
   const router = useRouter();
   const me = useMe();
   const isClient = useIsClient();
+  const queryClient = useQueryClient();
+  const { width } = useWindowDimensions();
+  const tile = Math.floor((width - space.lg * 2 - space.xs * 2) / 3);
+
   const [viewer, setViewer] = useState<MediaOpen | null>(null);
   const [openingDm, setOpeningDm] = useState<string | null>(null);
-  const [notifyLevel, setNotifyLevel] = useState<NotifyLevel | null>(null);
-  const queryClient = useQueryClient();
+  const [notifyOverride, setNotifyOverride] = useState<{ threadId: string; level: NotifyLevel } | null>(null);
+  const [tab, setTab] = useState<SharedTab>("media");
+  const [fold, setFold] = useState({ id: "", members: false, shared: false, starred: false });
+  const open = useMemo(
+    () => (fold.id === threadId ? fold : { id: threadId ?? "", members: false, shared: false, starred: false }),
+    [fold, threadId],
+  );
 
   const metaQuery = useQuery({
     queryKey: ["thread-meta", threadId],
@@ -61,25 +114,54 @@ export default function ChatInfoScreen() {
   });
 
   const mediaQuery = useInfiniteQuery({
-    queryKey: ["thread-media", threadId],
-    queryFn: async ({ pageParam }) => api.threadMedia(threadId, pageParam),
-    initialPageParam: null as { before: string; beforeId: string } | null,
-    getNextPageParam: (last) => {
+    queryKey: ["thread-media", threadId, "media"],
+    queryFn: async ({ pageParam }) => api.threadMedia(threadId, "media", pageParam),
+    initialPageParam: null as Cursor,
+    getNextPageParam: nextCursor,
+    enabled: Boolean(threadId) && tab === "media",
+  });
+
+  const docsQuery = useInfiniteQuery({
+    queryKey: ["thread-media", threadId, "docs"],
+    queryFn: async ({ pageParam }) => api.threadMedia(threadId, "docs", pageParam),
+    initialPageParam: null as Cursor,
+    getNextPageParam: nextCursor,
+    enabled: Boolean(threadId) && tab === "docs",
+  });
+
+  const linksQuery = useInfiniteQuery({
+    queryKey: ["thread-links", threadId],
+    queryFn: async ({ pageParam }) => api.threadLinks(threadId, pageParam),
+    initialPageParam: null as Cursor,
+    getNextPageParam: (last: ThreadLinkPage) => {
       if (!last.hasMore || last.items.length === 0) return undefined;
       const tail = last.items[last.items.length - 1];
-      return { before: tail.createdAt, beforeId: tail.id };
+      return { before: tail.createdAt, beforeId: tail.messageId };
     },
+    enabled: Boolean(threadId) && tab === "links",
+  });
+
+  const starredQuery = useQuery({
+    queryKey: ["important", threadId],
+    queryFn: async () => (await api.important(threadId)).messages,
     enabled: Boolean(threadId),
   });
 
   const meta = metaQuery.data ?? null;
   const members = useMemo(() => (meta ? membersOf(meta, me.user.id) : []), [meta, me.user.id]);
-  const media = useMemo(
-    () => mediaQuery.data?.pages.flatMap((page) => page.items) ?? [],
-    [mediaQuery.data],
+  const media = useMemo(() => pagesOf(mediaQuery.data), [mediaQuery.data]);
+  const docs = useMemo(() => pagesOf(docsQuery.data), [docsQuery.data]);
+  const links = useMemo(
+    () => linksQuery.data?.pages.flatMap((page) => page.items) ?? [],
+    [linksQuery.data],
   );
-  const { width } = useWindowDimensions();
-  const tile = Math.floor((width - space.lg * 2 - space.xs * 2) / 3);
+  const level =
+    (notifyOverride && notifyOverride.threadId === threadId ? notifyOverride.level : null) ??
+    meta?.notifications ??
+    "all";
+  const levelLabel = NOTIFY_LEVELS.find((option) => option.id === level)?.label ?? "All messages";
+
+  const activeQuery = tab === "media" ? mediaQuery : tab === "docs" ? docsQuery : linksQuery;
 
   const openMember = useCallback(
     async (member: MemberRow) => {
@@ -97,17 +179,11 @@ export default function ChatInfoScreen() {
     [isClient, openingDm, router],
   );
 
-  const level = notifyLevel ?? metaQuery.data?.notifications ?? "all";
-
-  useEffect(() => {
-    setNotifyLevel(null);
-  }, [threadId]);
-
   const chooseLevel = useCallback(
     (next: NotifyLevel) => {
       if (!threadId || next === level) return;
       const previous = level;
-      setNotifyLevel(next);
+      setNotifyOverride({ threadId, level: next });
       const patch = (value: NotifyLevel) => {
         queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) =>
           prev ? prev.map((t) => (t.id === threadId ? { ...t, notifications: value } : t)) : prev,
@@ -118,7 +194,7 @@ export default function ChatInfoScreen() {
       };
       patch(next);
       void api.setNotificationLevel(threadId, next).catch((err) => {
-        setNotifyLevel(previous);
+        setNotifyOverride({ threadId, level: previous });
         patch(previous);
         Alert.alert(
           "Couldn't update notifications",
@@ -129,16 +205,42 @@ export default function ChatInfoScreen() {
     [threadId, level, queryClient],
   );
 
+  const openNotify = useCallback(() => {
+    const labels = NOTIFY_LEVELS.map((option) => option.label);
+    const pick = (index: number) => {
+      const next = NOTIFY_LEVELS[index];
+      if (next) chooseLevel(next.id);
+    };
+    if (Platform.OS === "ios") {
+      ActionSheetIOS.showActionSheetWithOptions(
+        { options: [...labels, "Cancel"], cancelButtonIndex: labels.length, title: "Notifications" },
+        pick,
+      );
+      return;
+    }
+    Alert.alert(
+      "Notifications",
+      undefined,
+      [
+        ...NOTIFY_LEVELS.map((option, index) => ({ text: option.label, onPress: () => pick(index) })),
+        { text: "Cancel", style: "cancel" as const },
+      ],
+    );
+  }, [chooseLevel]);
+
+  const showInChat = useCallback(
+    (messageId: string) => {
+      if (!threadId) return;
+      router.push({ pathname: "/chat/[threadId]", params: { threadId, messageId } });
+    },
+    [router, threadId],
+  );
+
   const openMedia = useCallback(
-    (item: ThreadMediaItem, index: number) => {
-      const attachments: Attachment[] = media.map((m) => ({
-        id: m.id,
-        name: m.name,
-        url: m.url,
-        contentType: m.contentType,
-        sizeBytes: m.sizeBytes,
-        isImage: m.isImage,
-      }));
+    (index: number) => {
+      const attachments = media.map(asAttachment);
+      const item = media[index];
+      if (!item) return;
       const fake: Message = {
         id: item.messageId,
         authorId: me.user.id,
@@ -159,6 +261,125 @@ export default function ChatInfoScreen() {
     [media, me.user.id],
   );
 
+  const openDoc = useCallback(async (item: ThreadMediaItem) => {
+    const file = asAttachment(item);
+    try {
+      const opened = await previewAttachment(file);
+      if (!opened && file.url.startsWith("http")) await openUrl(file.url);
+    } catch {
+      if (file.url.startsWith("http")) void openUrl(file.url);
+      else Alert.alert("Couldn't open file", "Please try again.");
+    }
+  }, []);
+
+  const toggleFold = useCallback(
+    (which: "members" | "shared" | "starred") => {
+      setFold({ ...open, [which]: !open[which] });
+    },
+    [open],
+  );
+
+  const rows = useMemo(() => {
+    if (!meta) return [];
+    const list: InfoRow[] = [{ key: "hero", kind: "hero" }, { key: "members-h", kind: "heading", title: `Members · ${members.length}` }];
+    const shownMembers = open.members ? members : members.slice(0, MEMBER_PREVIEW);
+    for (const member of shownMembers) list.push({ key: `member-${member.id}`, kind: "member", member });
+    if (members.length > MEMBER_PREVIEW) {
+      list.push({
+        key: "members-fold",
+        kind: "fold",
+        label: open.members ? "Show less" : `See all ${members.length}`,
+        onPress: () => toggleFold("members"),
+      });
+    }
+    list.push({ key: "shared-h", kind: "heading", title: "Shared" }, { key: "tabs", kind: "tabs" });
+
+    if (activeQuery.isLoading) {
+      list.push({ key: "shared-loading", kind: "status", label: "Loading…" });
+    } else if (activeQuery.isError) {
+      list.push({
+        key: "shared-error",
+        kind: "status",
+        label: "Couldn't load this. Tap to try again.",
+        onPress: () => void activeQuery.refetch(),
+      });
+    } else if (tab === "media") {
+      pushShared(list, {
+        empty: media.length === 0 ? "No photos or videos yet." : null,
+        count: media.length,
+        limit: MEDIA_PREVIEW,
+        open: open.shared,
+        hasNextPage: Boolean(activeQuery.hasNextPage),
+        onToggle: () => toggleFold("shared"),
+        render: () => {
+          const indexed = media.map((item, index) => ({ item, index }));
+          const shown = open.shared ? indexed : indexed.slice(0, MEDIA_PREVIEW);
+          chunk(shown, 3).forEach((items, row) => {
+            list.push({ key: `media-${row}-${items[0].item.id}`, kind: "media", items });
+          });
+        },
+      });
+    } else if (tab === "docs") {
+      pushShared(list, {
+        empty: docs.length === 0 ? "No documents yet." : null,
+        count: docs.length,
+        limit: ROW_PREVIEW,
+        open: open.shared,
+        hasNextPage: Boolean(activeQuery.hasNextPage),
+        onToggle: () => toggleFold("shared"),
+        render: () => {
+          const shown = open.shared ? docs : docs.slice(0, ROW_PREVIEW);
+          for (const item of shown) list.push({ key: `doc-${item.id}`, kind: "doc", item });
+        },
+      });
+    } else {
+      pushShared(list, {
+        empty: links.length === 0 ? "No links yet." : null,
+        count: links.length,
+        limit: ROW_PREVIEW,
+        open: open.shared,
+        hasNextPage: Boolean(activeQuery.hasNextPage),
+        onToggle: () => toggleFold("shared"),
+        render: () => {
+          const shown = open.shared ? links : links.slice(0, ROW_PREVIEW);
+          for (const item of shown) list.push({ key: `link-${item.id}`, kind: "link", item });
+        },
+      });
+    }
+    list.push({ key: "notify-h", kind: "heading", title: "Notifications" }, { key: "notify", kind: "notify" });
+    list.push({ key: "star-h", kind: "heading", title: "Starred" });
+    const stars = starredQuery.data ?? [];
+    if (starredQuery.isPending) {
+      list.push({ key: "star-loading", kind: "status", label: "Loading…" });
+    } else if (starredQuery.isError) {
+      list.push({
+        key: "star-error",
+        kind: "status",
+        label: "Couldn't load starred messages. Tap to try again.",
+        onPress: () => void starredQuery.refetch(),
+      });
+    } else if (stars.length === 0) {
+      list.push({ key: "star-empty", kind: "status", label: "No starred messages." });
+    } else {
+      const shown = open.starred ? stars : stars.slice(0, ROW_PREVIEW);
+      for (const message of shown) list.push({ key: `star-${message.id}`, kind: "star", message });
+      if (stars.length > ROW_PREVIEW) {
+        list.push({
+          key: "star-fold",
+          kind: "fold",
+          label: open.starred ? "Show less" : `See all ${stars.length}`,
+          onPress: () => toggleFold("starred"),
+        });
+      }
+    }
+    return list;
+  }, [meta, members, tab, media, docs, links, activeQuery, starredQuery, open, toggleFold]);
+
+  const goBack = () => {
+    if (router.canGoBack()) router.back();
+    else if (threadId) router.replace(`/chat/${threadId}`);
+  };
+
   if (!threadId) {
     return (
       <View style={styles.screen}>
@@ -169,7 +390,12 @@ export default function ChatInfoScreen() {
 
   if (metaQuery.isLoading) {
     return (
-      <View style={[styles.screen, { paddingTop: insets.top }]}>
+      <View style={[styles.screen, { paddingTop: insets.top + voiceBarInset }]}>
+        <View style={styles.nav}>
+          <GlassBack onPress={goBack} />
+          <Text style={styles.navTitle}>Chat info</Text>
+          <View style={styles.backSpacer} />
+        </View>
         <LoadingState />
       </View>
     );
@@ -177,7 +403,12 @@ export default function ChatInfoScreen() {
 
   if (metaQuery.isError || !meta) {
     return (
-      <View style={[styles.screen, { paddingTop: insets.top }]}>
+      <View style={[styles.screen, { paddingTop: insets.top + voiceBarInset }]}>
+        <View style={styles.nav}>
+          <GlassBack onPress={goBack} />
+          <Text style={styles.navTitle}>Chat info</Text>
+          <View style={styles.backSpacer} />
+        </View>
         <EmptyState
           icon="cloud-offline-outline"
           title="Could not load chat info"
@@ -192,132 +423,219 @@ export default function ChatInfoScreen() {
   return (
     <View style={[styles.screen, { paddingTop: insets.top + voiceBarInset }]}>
       <View style={styles.nav}>
-        <Pressable
-          onPress={() => (router.canGoBack() ? router.back() : router.replace(`/chat/${threadId}`))}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          style={styles.back}
-        >
-          <Ionicons name="chevron-back" size={28} color={colors.textPrimary} />
-        </Pressable>
+        <GlassBack onPress={goBack} />
         <Text style={styles.navTitle}>Chat info</Text>
-        <View style={styles.back} />
+        <View style={styles.backSpacer} />
       </View>
 
       <FlatList
-        data={[{ key: "body" }]}
+        data={rows}
         keyExtractor={(row) => row.key}
         contentContainerStyle={{ paddingBottom: insets.bottom + space.xxl }}
-        renderItem={() => (
-          <View>
-            <View style={styles.hero}>
-              <Avatar
-                uri={meta.avatarUrl}
-                name={meta.title}
-                size={avatarSize.large}
-                color={memberColor(meta.threadId)}
-                mark={meta.kind === "client" ? "people" : null}
-              />
-              <View style={styles.heroNameRow}>
-                <Text style={styles.heroTitle}>{meta.title}</Text>
-                {meta.kind === "client" ? <ClientChip /> : null}
-              </View>
-              {meta.subtitle ? <Text style={styles.heroSub}>{meta.subtitle}</Text> : null}
-            </View>
-
-            <Text style={styles.section}>Notifications</Text>
-            {NOTIFY_LEVELS.map((option) => {
-              const selected = level === option.id;
+        renderItem={({ item }) => {
+          switch (item.kind) {
+            case "hero":
               return (
-                <Pressable
-                  key={option.id}
-                  onPress={() => chooseLevel(option.id)}
-                  style={({ pressed }) => [styles.memberRow, pressed && styles.pressed]}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                  accessibilityLabel={option.label}
-                >
-                  <Text style={[styles.memberName, styles.levelLabel]}>{option.label}</Text>
-                  {selected ? <Ionicons name="checkmark" size={22} color={colors.primary} /> : null}
-                </Pressable>
+                <View style={styles.hero}>
+                  <Avatar
+                    uri={meta.avatarUrl}
+                    name={meta.title}
+                    size={avatarSize.large}
+                    color={memberColor(meta.threadId)}
+                    mark={meta.kind === "client" ? "people" : null}
+                  />
+                  <View style={styles.heroNameRow}>
+                    <Text style={styles.heroTitle}>{meta.title}</Text>
+                    {meta.kind === "client" ? <ClientChip /> : null}
+                  </View>
+                  {meta.subtitle ? <Text style={styles.heroSub}>{meta.subtitle}</Text> : null}
+                </View>
               );
-            })}
-
-            <Text style={styles.section}>Members · {members.length}</Text>
-            {members.map((member) => {
+            case "heading":
+              return <Text style={styles.section}>{item.title}</Text>;
+            case "member": {
+              const member = item.member;
               const canDm = !isClient && !member.isSelf && member.role !== "Client";
               return (
-              <Pressable
-                key={member.id}
-                onPress={() => void openMember(member)}
-                disabled={!canDm || openingDm != null}
-                style={({ pressed }) => [styles.memberRow, pressed && canDm && styles.pressed]}
-                accessibilityRole="button"
-                accessibilityState={{ disabled: !canDm }}
-                accessibilityLabel={canDm ? `Message ${member.name}` : member.name}
-              >
-                <Avatar uri={member.imageUrl} name={member.name} size={44} color={memberColor(member.id)} />
-                <View style={styles.memberBody}>
-                  <Text style={styles.memberName} numberOfLines={1}>
-                    {member.name}
-                    {member.isSelf ? " (you)" : ""}
-                  </Text>
-                  {member.role ? (
-                    <Text style={styles.memberRole} numberOfLines={1}>
-                      {member.role}
+                <Pressable
+                  onPress={() => void openMember(member)}
+                  disabled={!canDm || openingDm != null}
+                  style={({ pressed }) => [styles.memberRow, pressed && canDm && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: !canDm }}
+                  accessibilityLabel={canDm ? `Message ${member.name}` : member.name}
+                >
+                  <Avatar uri={member.imageUrl} name={member.name} size={44} color={memberColor(member.id)} />
+                  <View style={styles.memberBody}>
+                    <Text style={styles.memberName} numberOfLines={1}>
+                      {member.name}
+                      {member.isSelf ? " (you)" : ""}
                     </Text>
-                  ) : null}
-                </View>
-                {openingDm === member.id ? <ActivityIndicator color={colors.primary} /> : null}
-              </Pressable>
+                    {member.role ? (
+                      <Text style={styles.memberRole} numberOfLines={1}>
+                        {member.role}
+                      </Text>
+                    ) : null}
+                  </View>
+                  {openingDm === member.id ? <ActivityIndicator color={colors.primary} /> : null}
+                </Pressable>
               );
-            })}
-
-            <Text style={styles.section}>Shared media</Text>
-            {mediaQuery.isLoading ? (
-              <ActivityIndicator color={colors.textSecondary} style={{ marginVertical: space.lg }} />
-            ) : media.length === 0 ? (
-              <Text style={styles.emptyMedia}>No photos, videos, or files yet.</Text>
-            ) : (
-              <View style={styles.grid}>
-                {media.map((item, index) => (
+            }
+            case "tabs":
+              return (
+                <View style={styles.tabs} accessibilityRole="tablist">
+                  {SHARED_TABS.map((option) => {
+                    const selected = tab === option.id;
+                    return (
+                      <Pressable
+                        key={option.id}
+                        onPress={() => {
+                          setTab(option.id);
+                          setFold({ ...open, shared: false });
+                        }}
+                        style={styles.tab}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected }}
+                      >
+                        <Text style={[styles.tabLabel, selected && styles.tabLabelOn]}>{option.label}</Text>
+                        <View style={[styles.tabUnderline, selected && styles.tabUnderlineOn]} />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              );
+            case "status":
+              return (
+                <Pressable onPress={item.onPress} disabled={!item.onPress} style={styles.statusRow}>
+                  <Text style={styles.statusText}>{item.label}</Text>
+                </Pressable>
+              );
+            case "media":
+              return (
+                <View style={styles.mediaRow}>
+                  {item.items.map(({ item: file, index }) => (
+                    <Pressable
+                      key={file.id}
+                      onPress={() => openMedia(index)}
+                      style={[styles.tile, { width: tile, height: tile }]}
+                      accessibilityRole="button"
+                      accessibilityLabel={file.name}
+                    >
+                      {file.isImage ? (
+                        <Image source={{ uri: file.url }} style={styles.tileImage} contentFit="cover" />
+                      ) : (
+                        <View style={styles.videoTile}>
+                          <Ionicons name="play" size={22} color={colors.textPrimary} />
+                        </View>
+                      )}
+                    </Pressable>
+                  ))}
+                </View>
+              );
+            case "doc": {
+              const bytes = formatBytes(item.item.sizeBytes);
+              const when = formatInboxTime(item.item.createdAt);
+              const metaLine = [bytes, when].filter(Boolean).join(" · ");
+              return (
+                <View style={styles.fileRow}>
                   <Pressable
-                    key={item.id}
-                    onPress={() => openMedia(item, index)}
-                    style={[styles.tile, { width: tile, height: tile }]}
+                    onPress={() => void openDoc(item.item)}
+                    style={({ pressed }) => [styles.fileMain, pressed && styles.pressed]}
                     accessibilityRole="button"
-                    accessibilityLabel={item.name}
+                    accessibilityLabel={item.item.name}
                   >
-                    {item.isImage ? (
-                      <Image source={{ uri: item.url }} style={styles.tileImage} contentFit="cover" />
-                    ) : (
-                      <View style={styles.fileTile}>
-                        <Ionicons name="document-text-outline" size={28} color={colors.textSecondary} />
-                        <Text style={styles.fileName} numberOfLines={2}>
-                          {item.name}
-                        </Text>
-                      </View>
-                    )}
+                    <Ionicons name="document-text-outline" size={26} color={colors.textSecondary} />
+                    <View style={styles.memberBody}>
+                      <Text style={styles.memberName} numberOfLines={1}>
+                        {item.item.name}
+                      </Text>
+                      {metaLine ? <Text style={styles.memberRole}>{metaLine}</Text> : null}
+                    </View>
                   </Pressable>
-                ))}
-              </View>
-            )}
-            {mediaQuery.hasNextPage ? (
-              <Pressable
-                onPress={() => void mediaQuery.fetchNextPage()}
-                style={styles.more}
-                accessibilityRole="button"
-              >
-                {mediaQuery.isFetchingNextPage ? (
-                  <ActivityIndicator color={colors.primary} />
-                ) : (
-                  <Text style={styles.moreText}>Load more</Text>
-                )}
-              </Pressable>
-            ) : null}
-          </View>
-        )}
+                  <JumpButton onPress={() => showInChat(item.item.messageId)} />
+                </View>
+              );
+            }
+            case "link":
+              return (
+                <View style={styles.fileRow}>
+                  <Pressable
+                    onPress={() => void openUrl(item.item.url)}
+                    style={({ pressed }) => [styles.fileMain, pressed && styles.pressed]}
+                    accessibilityRole="link"
+                    accessibilityLabel={item.item.url}
+                  >
+                    <Ionicons name="link-outline" size={26} color={colors.textSecondary} />
+                    <View style={styles.memberBody}>
+                      <Text style={styles.memberName} numberOfLines={1}>
+                        {item.item.host}
+                      </Text>
+                      <Text style={styles.memberRole} numberOfLines={1}>
+                        {item.item.url}
+                      </Text>
+                    </View>
+                  </Pressable>
+                  <JumpButton onPress={() => showInChat(item.item.messageId)} />
+                </View>
+              );
+            case "fold":
+              return (
+                <Pressable onPress={item.onPress} style={styles.fold} accessibilityRole="button">
+                  <Text style={styles.moreText}>{item.label}</Text>
+                </Pressable>
+              );
+            case "more":
+              return (
+                <Pressable
+                  onPress={() => void activeQuery.fetchNextPage()}
+                  style={styles.more}
+                  accessibilityRole="button"
+                >
+                  {activeQuery.isFetchingNextPage ? (
+                    <ActivityIndicator color={colors.primary} />
+                  ) : (
+                    <Text style={styles.moreText}>Load more</Text>
+                  )}
+                </Pressable>
+              );
+            case "notify":
+              return (
+                <Pressable
+                  onPress={openNotify}
+                  style={({ pressed }) => [styles.memberRow, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Notifications, ${levelLabel}`}
+                >
+                  <Text style={styles.memberName}>Notifications</Text>
+                  <View style={styles.notifyChoice}>
+                    <Text style={styles.notifyValue}>{levelLabel}</Text>
+                    <Ionicons name="chevron-down" size={16} color={colors.textTertiary} />
+                  </View>
+                </Pressable>
+              );
+            case "star":
+              return (
+                <Pressable
+                  onPress={() => showInChat(item.message.id)}
+                  style={({ pressed }) => [styles.starRow, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Starred message from ${item.message.authorName}`}
+                >
+                  <View style={styles.starHead}>
+                    <Text style={styles.starAuthor} numberOfLines={1}>
+                      {item.message.authorName}
+                    </Text>
+                    <Text style={styles.memberRole}>{formatInboxTime(item.message.createdAt)}</Text>
+                  </View>
+                  <Text style={styles.starBody} numberOfLines={2}>
+                    {item.message.body || "Attachment"}
+                  </Text>
+                </Pressable>
+              );
+            default:
+              return null;
+          }
+        }}
       />
 
       <MediaViewer
@@ -328,6 +646,92 @@ export default function ChatInfoScreen() {
       />
     </View>
   );
+}
+
+function GlassBack({ onPress }: { onPress: () => void }) {
+  const icon = <Ionicons name="chevron-back" size={26} color={colors.textPrimary} />;
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel="Back" hitSlop={8}>
+      {liquidGlass() ? (
+        <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive style={styles.backCircle}>
+          {icon}
+        </GlassView>
+      ) : (
+        <View style={[styles.backCircle, styles.backSolid]}>{icon}</View>
+      )}
+    </Pressable>
+  );
+}
+
+function JumpButton({ onPress }: { onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      hitSlop={8}
+      style={styles.jump}
+      accessibilityRole="button"
+      accessibilityLabel="Show in chat"
+    >
+      <Ionicons name="chatbubble-outline" size={20} color={colors.primary} />
+    </Pressable>
+  );
+}
+
+function nextCursor(last: ThreadMediaPage): Cursor | undefined {
+  if (!last.hasMore || last.items.length === 0) return undefined;
+  const tail = last.items[last.items.length - 1];
+  return { before: tail.createdAt, beforeId: tail.id };
+}
+
+function pagesOf(data: InfiniteData<ThreadMediaPage> | undefined): ThreadMediaItem[] {
+  return data?.pages.flatMap((page) => page.items) ?? [];
+}
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const rows: T[][] = [];
+  for (let i = 0; i < items.length; i += size) rows.push(items.slice(i, i + size));
+  return rows;
+}
+
+function pushShared(
+  list: InfoRow[],
+  input: {
+    empty: string | null;
+    count: number;
+    limit: number;
+    open: boolean;
+    hasNextPage: boolean;
+    onToggle: () => void;
+    render: () => void;
+  },
+) {
+  if (input.empty) {
+    list.push({ key: "shared-empty", kind: "status", label: input.empty });
+    return;
+  }
+  input.render();
+  if (input.open && input.hasNextPage) list.push({ key: "more", kind: "more" });
+  if (input.count > input.limit || input.hasNextPage) {
+    list.push({
+      key: "shared-fold",
+      kind: "fold",
+      label: input.open ? "Show less" : "See all",
+      onPress: input.onToggle,
+    });
+  }
+}
+
+function asAttachment(item: ThreadMediaItem): Attachment {
+  const contentType =
+    item.isVideo && !(item.contentType ?? "").startsWith("video/") ? "video/mp4" : item.contentType;
+  return {
+    id: item.id,
+    name: item.name,
+    url: item.url,
+    contentType,
+    sizeBytes: item.sizeBytes,
+    isImage: item.isImage && !item.isVideo,
+  };
 }
 
 function membersOf(meta: ThreadMeta, selfId: string): MemberRow[] {
@@ -349,13 +753,22 @@ function membersOf(meta: ThreadMeta, selfId: string): MemberRow[] {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.screen },
   nav: {
-    height: 44,
+    minHeight: 54,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: space.sm,
   },
-  back: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  backCircle: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+  },
+  backSolid: { backgroundColor: "rgba(28, 28, 30, 0.92)" },
+  backSpacer: { width: 46, height: 46 },
   navTitle: { ...type.title, color: colors.textPrimary },
   hero: { alignItems: "center", paddingHorizontal: space.lg, paddingVertical: space.xl, gap: space.sm },
   heroNameRow: { flexDirection: "row", alignItems: "center", gap: space.sm },
@@ -381,19 +794,42 @@ const styles = StyleSheet.create({
   pressed: { backgroundColor: colors.surfaceElevated },
   memberBody: { flex: 1, minWidth: 0 },
   memberName: { ...type.rowTitle, color: colors.textPrimary },
-  levelLabel: { flex: 1 },
   memberRole: { ...type.footnote, color: colors.textSecondary, marginTop: 2 },
-  emptyMedia: { ...type.subhead, color: colors.textSecondary, paddingHorizontal: space.lg, paddingBottom: space.lg },
-  grid: {
+  tabs: { flexDirection: "row", paddingHorizontal: space.lg, gap: space.lg },
+  tab: { paddingTop: space.xs, minHeight: 44, justifyContent: "flex-end" },
+  tabLabel: { ...type.subhead, color: colors.textSecondary, fontWeight: "600" },
+  tabLabelOn: { color: colors.primary },
+  tabUnderline: { height: 2, marginTop: space.sm, borderRadius: 1 },
+  tabUnderlineOn: { backgroundColor: colors.primary },
+  statusRow: { paddingHorizontal: space.lg, paddingVertical: space.md },
+  statusText: { ...type.subhead, color: colors.textSecondary },
+  mediaRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
     gap: space.xs,
     paddingHorizontal: space.lg,
+    marginBottom: space.xs,
   },
   tile: { borderRadius: radius.sm, overflow: "hidden", backgroundColor: colors.surfaceElevated },
   tileImage: { width: "100%", height: "100%" },
-  fileTile: { flex: 1, alignItems: "center", justifyContent: "center", padding: space.xs, gap: 4 },
-  fileName: { ...type.caption, color: colors.textSecondary, textAlign: "center" },
+  videoTile: { flex: 1, alignItems: "center", justifyContent: "center" },
+  fileRow: { flexDirection: "row", alignItems: "center", paddingRight: space.sm },
+  fileMain: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.md,
+    paddingLeft: space.lg,
+    paddingVertical: space.sm,
+    minHeight: 56,
+  },
+  jump: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  fold: { paddingHorizontal: space.lg, minHeight: 44, justifyContent: "center" },
   more: { alignItems: "center", paddingVertical: space.lg },
   moreText: { ...type.subhead, color: colors.primary, fontWeight: "600" },
+  notifyChoice: { marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 4 },
+  notifyValue: { ...type.subhead, color: colors.primary, fontWeight: "600" },
+  starRow: { paddingHorizontal: space.lg, paddingVertical: space.md, gap: space.xs },
+  starHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm },
+  starAuthor: { ...type.subhead, fontWeight: "600", color: colors.textPrimary, flex: 1 },
+  starBody: { ...type.subhead, color: colors.textSecondary },
 });
