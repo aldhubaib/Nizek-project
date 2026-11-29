@@ -100,6 +100,7 @@ export type ThreadMeta = {
   avatarUrl: string | null;
   memberNames: Record<string, string>;
   memberAvatars?: Record<string, string | null>;
+  memberRoles?: Record<string, string>;
   peerMemberIds: string[];
   mentionables: { id: string; name: string }[];
   peerReads: Record<string, string>;
@@ -121,6 +122,22 @@ export type Attachment = {
   durationMs?: number | null;
   /** Voice notes: loudness bars, 0–100 each, oldest first. */
   waveform?: number[] | null;
+};
+
+export type ThreadMediaItem = {
+  id: string;
+  messageId: string;
+  name: string;
+  url: string;
+  contentType: string | null;
+  sizeBytes: number | null;
+  isImage: boolean;
+  createdAt: string;
+};
+
+export type ThreadMediaPage = {
+  items: ThreadMediaItem[];
+  hasMore: boolean;
 };
 
 export type ReactionSummary = { emoji: string; memberIds: string[] };

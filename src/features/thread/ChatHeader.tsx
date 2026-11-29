@@ -81,6 +81,7 @@ export function ChatHeader({
   inboxUnread,
   onBack,
   onSearch,
+  onOpenInfo,
   searching = false,
   query = "",
   onQuery,
@@ -92,6 +93,8 @@ export function ChatHeader({
   inboxUnread: number;
   onBack: () => void;
   onSearch: () => void;
+  /** Tap the center island → Chat Info. */
+  onOpenInfo?: () => void;
   searching?: boolean;
   query?: string;
   onQuery?: (query: string) => void;
@@ -145,33 +148,41 @@ export function ChatHeader({
             </Bubble>
           </Pressable>
 
-          <Bubble style={styles.island}>
-            {meta ? (
-              <Avatar
-                uri={meta.avatarUrl}
-                name={meta.title}
-                size={32}
-                color={memberColor(meta.threadId)}
-                glyph={glyphFor(meta)}
-                mark={meta.kind === "client" ? "people" : null}
-              />
-            ) : (
-              <View style={styles.avatarPlaceholder} />
-            )}
-            <View style={styles.islandText}>
-              <View style={styles.nameRow}>
-                <Text style={styles.title} numberOfLines={1}>
-                  {title}
-                </Text>
-                {meta?.kind === "client" ? <ClientChip /> : null}
+          <Pressable
+            onPress={onOpenInfo}
+            disabled={!onOpenInfo || !meta}
+            accessibilityRole="button"
+            accessibilityLabel={`${title}, chat info`}
+            style={styles.islandPress}
+          >
+            <Bubble style={styles.island}>
+              {meta ? (
+                <Avatar
+                  uri={meta.avatarUrl}
+                  name={meta.title}
+                  size={32}
+                  color={memberColor(meta.threadId)}
+                  glyph={glyphFor(meta)}
+                  mark={meta.kind === "client" ? "people" : null}
+                />
+              ) : (
+                <View style={styles.avatarPlaceholder} />
+              )}
+              <View style={styles.islandText}>
+                <View style={styles.nameRow}>
+                  <Text style={styles.title} numberOfLines={1}>
+                    {title}
+                  </Text>
+                  {meta?.kind === "client" ? <ClientChip /> : null}
+                </View>
+                {typing ? (
+                  <Text style={styles.typing} numberOfLines={1}>
+                    {typing}
+                  </Text>
+                ) : null}
               </View>
-              {typing ? (
-                <Text style={styles.typing} numberOfLines={1}>
-                  {typing}
-                </Text>
-              ) : null}
-            </View>
-          </Bubble>
+            </Bubble>
+          </Pressable>
 
           <Pressable onPress={onSearch} accessibilityRole="button" accessibilityLabel="Search this chat" style={styles.search}>
             <Bubble style={styles.iconBubble}>
@@ -240,8 +251,9 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   backCount: { fontSize: 17, fontWeight: "600", color: colors.textPrimary, marginRight: 2 },
+  islandPress: { maxWidth: "60%" },
   island: {
-    maxWidth: "60%",
+    maxWidth: "100%",
     minHeight: 48,
     paddingLeft: 5,
     paddingRight: 14,

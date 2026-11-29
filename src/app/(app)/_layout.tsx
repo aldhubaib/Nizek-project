@@ -89,6 +89,10 @@ export default function AppLayout() {
                 }}
               />
               <Stack.Screen name="search" options={{ animation: "slide_from_right" }} />
+              <Stack.Screen
+                name="chat-info/[threadId]"
+                options={{ animation: "slide_from_right", gestureEnabled: true }}
+              />
               <Stack.Screen name="share" options={{ animation: "slide_from_bottom" }} />
             </Stack>
             <VoiceMiniPlayer />
