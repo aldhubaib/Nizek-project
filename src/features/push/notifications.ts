@@ -113,6 +113,11 @@ export type PushStatus =
   | "error";
 
 export function projectId(): string | null {
+  // The installed dev build bakes Constants at compile time. A project id added
+  // later is invisible there until the next native build, so the bundle also
+  // carries EXPO_PUBLIC_EAS_PROJECT_ID.
+  const fromBundle = process.env.EXPO_PUBLIC_EAS_PROJECT_ID?.trim();
+  if (fromBundle) return fromBundle;
   return (
     Constants.easConfig?.projectId ??
     (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId ??

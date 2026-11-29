@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Pressable,
   StyleSheet,
@@ -10,18 +11,27 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { Avatar } from "@/components/Avatar";
 import { ClientChip } from "@/components/ClientChip";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { api } from "@/lib/api";
-import type { Attachment, Message, ThreadMediaItem, ThreadMeta } from "@/lib/types";
+import type { Attachment, InboxThread, Message, ThreadMediaItem, ThreadMeta } from "@/lib/types";
+import { INBOX_QUERY_KEY } from "@/features/inbox/useInbox";
 import { useIsClient, useMe } from "@/features/session/me";
 import { MediaViewer, type MediaOpen } from "@/features/thread/MediaViewer";
 import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
 import { avatarSize, colors, memberColor, radius, space, type } from "@/theme";
+
+type NotifyLevel = "all" | "mentions" | "none";
+
+const NOTIFY_LEVELS: { id: NotifyLevel; label: string }[] = [
+  { id: "all", label: "All messages" },
+  { id: "mentions", label: "Mentions" },
+  { id: "none", label: "Mute" },
+];
 
 type MemberRow = {
   id: string;
@@ -41,6 +51,8 @@ export default function ChatInfoScreen() {
   const isClient = useIsClient();
   const [viewer, setViewer] = useState<MediaOpen | null>(null);
   const [openingDm, setOpeningDm] = useState<string | null>(null);
+  const [notifyLevel, setNotifyLevel] = useState<NotifyLevel | null>(null);
+  const queryClient = useQueryClient();
 
   const metaQuery = useQuery({
     queryKey: ["thread-meta", threadId],
@@ -71,16 +83,50 @@ export default function ChatInfoScreen() {
 
   const openMember = useCallback(
     async (member: MemberRow) => {
-      if (isClient || member.isSelf || openingDm) return;
+      if (isClient || member.isSelf || member.role === "Client" || openingDm) return;
       setOpeningDm(member.id);
       try {
         const { threadId: dmId } = await api.openDm(member.id);
         router.push({ pathname: "/chat/[threadId]", params: { threadId: dmId } });
+      } catch (err) {
+        Alert.alert("Couldn't open chat", err instanceof Error ? err.message : "Please try again.");
       } finally {
         setOpeningDm(null);
       }
     },
     [isClient, openingDm, router],
+  );
+
+  const level = notifyLevel ?? metaQuery.data?.notifications ?? "all";
+
+  useEffect(() => {
+    setNotifyLevel(null);
+  }, [threadId]);
+
+  const chooseLevel = useCallback(
+    (next: NotifyLevel) => {
+      if (!threadId || next === level) return;
+      const previous = level;
+      setNotifyLevel(next);
+      const patch = (value: NotifyLevel) => {
+        queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) =>
+          prev ? prev.map((t) => (t.id === threadId ? { ...t, notifications: value } : t)) : prev,
+        );
+        queryClient.setQueryData<ThreadMeta>(["thread-meta", threadId], (prev) =>
+          prev ? { ...prev, notifications: value } : prev,
+        );
+      };
+      patch(next);
+      void api.setNotificationLevel(threadId, next).catch((err) => {
+        setNotifyLevel(previous);
+        patch(previous);
+        Alert.alert(
+          "Couldn't update notifications",
+          err instanceof Error ? err.message : "Please try again.",
+        );
+      });
+    },
+    [threadId, level, queryClient],
   );
 
   const openMedia = useCallback(
@@ -180,15 +226,36 @@ export default function ChatInfoScreen() {
               {meta.subtitle ? <Text style={styles.heroSub}>{meta.subtitle}</Text> : null}
             </View>
 
+            <Text style={styles.section}>Notifications</Text>
+            {NOTIFY_LEVELS.map((option) => {
+              const selected = level === option.id;
+              return (
+                <Pressable
+                  key={option.id}
+                  onPress={() => chooseLevel(option.id)}
+                  style={({ pressed }) => [styles.memberRow, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  accessibilityLabel={option.label}
+                >
+                  <Text style={[styles.memberName, styles.levelLabel]}>{option.label}</Text>
+                  {selected ? <Ionicons name="checkmark" size={22} color={colors.primary} /> : null}
+                </Pressable>
+              );
+            })}
+
             <Text style={styles.section}>Members · {members.length}</Text>
-            {members.map((member) => (
+            {members.map((member) => {
+              const canDm = !isClient && !member.isSelf && member.role !== "Client";
+              return (
               <Pressable
                 key={member.id}
                 onPress={() => void openMember(member)}
-                disabled={isClient || member.isSelf || openingDm != null}
-                style={({ pressed }) => [styles.memberRow, pressed && !member.isSelf && styles.pressed]}
+                disabled={!canDm || openingDm != null}
+                style={({ pressed }) => [styles.memberRow, pressed && canDm && styles.pressed]}
                 accessibilityRole="button"
-                accessibilityLabel={member.name}
+                accessibilityState={{ disabled: !canDm }}
+                accessibilityLabel={canDm ? `Message ${member.name}` : member.name}
               >
                 <Avatar uri={member.imageUrl} name={member.name} size={44} color={memberColor(member.id)} />
                 <View style={styles.memberBody}>
@@ -204,7 +271,8 @@ export default function ChatInfoScreen() {
                 </View>
                 {openingDm === member.id ? <ActivityIndicator color={colors.primary} /> : null}
               </Pressable>
-            ))}
+              );
+            })}
 
             <Text style={styles.section}>Shared media</Text>
             {mediaQuery.isLoading ? (
@@ -313,6 +381,7 @@ const styles = StyleSheet.create({
   pressed: { backgroundColor: colors.surfaceElevated },
   memberBody: { flex: 1, minWidth: 0 },
   memberName: { ...type.rowTitle, color: colors.textPrimary },
+  levelLabel: { flex: 1 },
   memberRole: { ...type.footnote, color: colors.textSecondary, marginTop: 2 },
   emptyMedia: { ...type.subhead, color: colors.textSecondary, paddingHorizontal: space.lg, paddingBottom: space.lg },
   grid: {

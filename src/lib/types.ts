@@ -33,6 +33,10 @@ export type InboxThread = {
   unread: number;
   /** Personal reminder. Can be set when unread is 0. Their read receipt is unchanged. */
   markedUnread?: boolean;
+  /** An unread message in this chat @mentions the viewer. */
+  mentionUnread?: boolean;
+  /** Per-thread notification level. Missing means every message. */
+  notifications?: "all" | "mentions" | "none";
   avatar: string; // hex colour for the initials avatar
   initials: string;
   inactive: boolean;
@@ -109,6 +113,8 @@ export type ThreadMeta = {
   readOnly: boolean;
   replyOnly: boolean;
   isClientRoom: boolean;
+  /** Resolved notification level for this viewer. */
+  notifications?: "all" | "mentions" | "none";
 };
 
 export type Attachment = {
@@ -341,6 +347,8 @@ export type UserEvent =
       lastMessage: string;
       lastAt: string;
       kind?: "client" | "direct" | "project";
+      /** Body @mentions on the new message. */
+      mentionedIds?: string[];
     }
   | { type: "notification.new"; [k: string]: unknown }
   | { type: "notification.read"; inboxUnread?: number; linkUrls?: string[]; tags?: string[] }
