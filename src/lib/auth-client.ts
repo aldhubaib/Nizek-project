@@ -102,10 +102,10 @@ export async function signOut(): Promise<void> {
 }
 
 /**
- * Route auth failures from API/realtime into the same signOut path. Ignores
- * non-auth statuses so callers can pass any status blindly.
+ * Drop the session when the server says it is gone (401) or the account is
+ * blocked. A 403 on its own is "you can't do this" and must leave the session.
  */
-export function notifyUnauthorized(status: number): Promise<void> {
-  if (status !== 401 && status !== 403) return Promise.resolve();
+export function notifyUnauthorized(status: number, message?: string): Promise<void> {
+  if (status !== 401 && message !== "ACCOUNT_BLOCKED") return Promise.resolve();
   return signOut();
 }

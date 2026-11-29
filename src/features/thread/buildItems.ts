@@ -1,6 +1,6 @@
 import type { Message } from "@/lib/types";
 import type { PeerReads, ReceiptState } from "@/lib/read-receipts";
-import { receiptFor, readersOf, seenByLabel, seenByMessageId } from "@/lib/read-receipts";
+import { receiptFor } from "@/lib/read-receipts";
 import { formatDayChip, sameDay } from "@/lib/format";
 import { isCardMessage } from "./cards";
 import type { OutboxItem } from "./useThread";
@@ -16,7 +16,6 @@ export type ListItem =
       showAuthor: boolean;
       tail: boolean;
       receipt: ReceiptState | null;
-      seenBy: string | null;
     }
   | { type: "card"; key: string; message: Message }
   | { type: "pending"; key: string; item: OutboxItem; tail: boolean }
@@ -41,12 +40,10 @@ export function buildItems(input: {
   peerReads: PeerReads;
   peerDeliveries: PeerReads;
   peerCount: number;
-  memberNames: Record<string, string>;
   unreadMarker: { firstId: string; count: number } | null;
 }): ListItem[] {
-  const { messages, outbox, rowKeys, memberId, isGroup, peerReads, peerDeliveries, peerCount, memberNames, unreadMarker } = input;
+  const { messages, outbox, rowKeys, memberId, isGroup, peerReads, peerDeliveries, peerCount, unreadMarker } = input;
   const rows: ListItem[] = [];
-  const seenById = isGroup ? seenByMessageId(messages, peerReads, memberId) : null;
 
   let prev: Message | null = null;
   for (const m of messages) {
@@ -75,12 +72,7 @@ export function buildItems(input: {
     // This bubble is the end of the run until the next one continues it.
     if (!newRun) clearTail(rows);
 
-    let receipt: ReceiptState | null = null;
-    let seenBy: string | null = null;
-    if (outgoing) {
-      receipt = receiptFor(peerReads, peerDeliveries, m.createdAt, peerCount);
-      if (seenById === m.id) seenBy = seenByLabel(readersOf(peerReads, m.createdAt), memberNames);
-    }
+    const receipt = outgoing ? receiptFor(peerReads, peerDeliveries, m.createdAt, peerCount) : null;
 
     rows.push({
       type: "message",
@@ -91,7 +83,6 @@ export function buildItems(input: {
       showAuthor: isGroup && !outgoing && newRun,
       tail: true,
       receipt,
-      seenBy,
     });
     prev = m;
   }

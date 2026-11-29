@@ -20,6 +20,8 @@ import { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as MediaLibrary from "expo-media-library";
+import Animated from "react-native-reanimated";
+import { useSheetMotion } from "@/components/sheet-motion";
 import { colors, radius, space, type } from "@/theme";
 import type { LocalFile } from "./useThread";
 
@@ -368,16 +370,22 @@ export function AttachSheet({
     [launchCamera, requestPhotosPermission, selectedIds, toggleAsset],
   );
 
+  const { mounted, backdropStyle, sheetStyle } = useSheetMotion(visible);
+
   return (
     <Modal
-      visible={visible}
+      visible={mounted}
       transparent
-      animationType="slide"
+      animationType="none"
       onRequestClose={onClose}
       onDismiss={flushPendingAction}
+      statusBarTranslucent
     >
-      <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close attachment menu" />
-      <View style={[styles.card, { marginBottom: Math.max(insets.bottom, space.sm) }]}>
+      <View style={styles.root}>
+      <Animated.View style={[styles.backdrop, backdropStyle]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close attachment menu" />
+      </Animated.View>
+      <Animated.View style={[styles.card, sheetStyle, { marginBottom: Math.max(insets.bottom, space.sm) }]}>
         <View style={styles.grabber} />
 
         <View style={styles.header}>
@@ -438,6 +446,7 @@ export function AttachSheet({
           <ActionRow icon="videocam-outline" label="Record a Video Clip" onPress={() => launchCamera("video")} />
           <ActionRow icon="document-outline" label="Upload a File" onPress={openDocumentPicker} />
         </View>
+      </Animated.View>
       </View>
     </Modal>
   );
@@ -507,6 +516,7 @@ function ActionRow({
 }
 
 const styles = StyleSheet.create({
+  root: { flex: 1, justifyContent: "flex-end" },
   backdrop: {
     position: "absolute",
     top: 0,

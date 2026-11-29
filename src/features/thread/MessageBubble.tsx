@@ -41,7 +41,6 @@ export type BubbleProps = MediaHandlers & {
   gutter?: boolean;
   replyTo: Message | null;
   receipt: ReceiptState | "pending" | "failed" | null;
-  seenBy: string | null;
   memberId: string;
   /**
    * Show the "Task · T-001 title" chip when the message belongs to a task.
@@ -70,7 +69,6 @@ export const MessageBubble = memo(function MessageBubble({
   gutter = false,
   replyTo,
   receipt,
-  seenBy,
   memberId,
   showTaskRef = true,
   onLongPress,
@@ -113,7 +111,6 @@ export const MessageBubble = memo(function MessageBubble({
         gutter,
         replyTo,
         receipt,
-        seenBy,
         showTaskRef,
         expanded,
       });
@@ -148,6 +145,7 @@ export const MessageBubble = memo(function MessageBubble({
         ]}
       >
         {tail ? <Tail outgoing={outgoing} /> : null}
+        <View style={styles.stack}>
 
         {showAuthor && !outgoing ? (
           <Text style={[styles.author, { color: authorTint }]} numberOfLines={1}>
@@ -229,8 +227,8 @@ export const MessageBubble = memo(function MessageBubble({
               ),
             )}
             {clipped ? "…" : null}
-            {/* Reserve room so the time never overlaps the last line. */}
-            <Text>{metaSpacer(m, outgoing, receipt)}</Text>
+            {/* Real glyphs, transparent, so a full last line wraps and the bubble grows. */}
+            <Text style={styles.metaHold}>{metaHold(m, outgoing, receipt)}</Text>
           </Text>
         ) : null}
         {clipped ? (
@@ -245,8 +243,9 @@ export const MessageBubble = memo(function MessageBubble({
             <LinkPreviewCard url={link} outgoing={outgoing} width={MEDIA_WIDTH} />
           </View>
         ) : null}
+        </View>
 
-        <View style={[styles.meta, imageOnly && styles.metaOverlay]}>
+        <View pointerEvents="none" style={[styles.meta, imageOnly && styles.metaOverlay]}>
           {m.important ? <Ionicons name="star" size={11} color={colors.bubbleMeta} /> : null}
           {m.edited ? <Text style={styles.metaText}>edited</Text> : null}
           <Text style={styles.metaText}>{formatBubbleTime(m.createdAt)}</Text>
@@ -274,8 +273,6 @@ export const MessageBubble = memo(function MessageBubble({
           })}
         </View>
       ) : null}
-
-      {seenBy ? <Text style={styles.seenBy}>{seenBy}</Text> : null}
     </View>
   );
 });
@@ -333,16 +330,17 @@ export function previewOf(m: Message): string {
 }
 
 /**
- * Enough trailing spaces for the floating time + ticks. Measured in the body
- * font (a third-of-an-em space ≈ 5.7 pt at 17 pt), so "12:34 PM" in 11 pt
- * caption type needs about ten of them.
+ * Invisible copy of the clock row. Spaces are trimmed and do not wrap, so a
+ * last line that already fills the bubble used to leave the real clock
+ * hanging under the corner. These glyphs wrap with the sentence and grow it.
  */
-function metaSpacer(m: Message, outgoing: boolean, receipt: BubbleProps["receipt"]): string {
-  let n = 10; // "12:34 PM"
-  if (m.edited) n += 7;
-  if (m.important) n += 3;
-  if (outgoing && receipt) n += 5;
-  return "\u2004".repeat(n);
+function metaHold(m: Message, outgoing: boolean, receipt: BubbleProps["receipt"]): string {
+  const parts: string[] = [];
+  if (m.important) parts.push("★");
+  if (m.edited) parts.push("edited");
+  parts.push(formatBubbleTime(m.createdAt) || "00:00 PM");
+  if (outgoing && receipt) parts.push("✓✓✓");
+  return `\u00A0${parts.join("\u00A0")}`;
 }
 
 const MAX_WIDTH = "82%";
@@ -364,8 +362,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingTop: 4,
     paddingBottom: 4,
-    gap: 4,
   },
+  stack: { gap: 4 },
   bubbleGutter: { maxWidth: "78%" },
   bubbleIn: { backgroundColor: colors.bubbleIn },
   bubbleOut: { backgroundColor: colors.bubbleOut },
@@ -408,7 +406,8 @@ const styles = StyleSheet.create({
   hitOn: { backgroundColor: colors.orange, color: "#241800" },
   mention: { color: colors.mention, fontWeight: "500" },
   link: { color: colors.link, textDecorationLine: "underline" },
-  previewWrap: { marginBottom: 14 },
+  previewWrap: { marginBottom: 20 },
+  metaHold: { fontSize: 11, color: "transparent" },
   taskChip: {
     flexDirection: "row",
     alignItems: "center",
@@ -455,5 +454,4 @@ const styles = StyleSheet.create({
   reactionChipMine: { borderColor: colors.primary },
   reactionEmoji: { fontSize: 14 },
   reactionCount: { ...type.caption, color: colors.textSecondary, fontWeight: "600" },
-  seenBy: { ...type.caption, color: colors.textTertiary, marginTop: 2, marginRight: 4 },
 });

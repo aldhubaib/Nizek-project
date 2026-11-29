@@ -119,7 +119,6 @@ export function MessageInfoModal({
                   tail
                   replyTo={replyTo}
                   receipt={liveReceipt}
-                  seenBy={null}
                   memberId={memberId}
                   onLongPress={NOOP}
                   onPressReply={NOOP}

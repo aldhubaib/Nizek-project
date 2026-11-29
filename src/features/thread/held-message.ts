@@ -14,7 +14,6 @@ export type HeldBubble = {
   gutter: boolean;
   replyTo: Message | null;
   receipt: ReceiptState | "pending" | "failed" | null;
-  seenBy: string | null;
   showTaskRef: boolean;
   /** The bubble was already opened with Read more, so the preview must stay open. */
   expanded: boolean;

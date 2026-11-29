@@ -76,8 +76,11 @@ async function fetchToken(channel?: string): Promise<string> {
     body: JSON.stringify(channel ? { channel } : {}),
     credentials: "omit",
   });
-  if (res.status === 401 || res.status === 403) {
+  if (res.status === 401) {
     void notifyUnauthorized(res.status);
+    throw new Error(`token ${res.status}`);
+  }
+  if (res.status === 403) {
     throw new Error(`token ${res.status}`);
   }
   if (!res.ok) throw new Error(`token ${res.status}`);
