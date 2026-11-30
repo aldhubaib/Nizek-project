@@ -21,8 +21,12 @@ export type MessageFanOutInput = {
   participantIds: string[];
   /** Candidates for a notification; the per-thread level filter decides. */
   uniqueRecipients: string[];
-  /** Who the message names — what level "mentions" keys on. */
+  /** Who the message names — what level "mentions" keys on. Includes reply authors. */
   mentionedIds?: string[];
+  /** Body @mentions only. The inbox @ uses this, so a plain reply does not light it. */
+  inboxMentionIds?: string[];
+  /** Web bell and web push still go out. The phone skips threads it cannot list. */
+  skipMobile?: boolean;
   notifyType: string;
   title: string;
   notifBody: string;
@@ -55,6 +59,7 @@ export async function notifyMessageRecipients(
     threadId,
     notifIcon,
     asBot,
+    skipMobile,
   } = input;
   if (uniqueRecipients.length === 0) return [];
   const pushTag = `thread-${threadId}`;
@@ -76,60 +81,45 @@ export async function notifyMessageRecipients(
       url,
       type: notifyType,
       icon: notifIcon,
+      ...(skipMobile ? { skipMobile: true as const } : {}),
     },
   );
 }
 
-export async function fanOutMessageSideEffects(
-  input: MessageFanOutInput,
-  opts: {
-    /** Notifications were already created (worker retry) — do the rest only. */
-    skipNotifications?: boolean;
-  } = {},
-) {
+/**
+ * Seed ChatReadCursor rows for recipients before push is queued so
+ * `recordThreadDelivered` can advance `lastDeliveredAt` on the first message.
+ * Idempotent (`skipDuplicates`).
+ */
+export async function ensureInboxReadCursors(input: MessageFanOutInput): Promise<string[]> {
   const {
     conversationId,
     projectId,
     taskId,
     userId,
-    isClientRoom,
     participantIds,
     uniqueRecipients,
     mentionedIds,
     threadId,
-    authorName,
-    preview,
     messageCreatedAt,
-    asBot,
   } = input;
-
-  if (!opts.skipNotifications) {
-    await notifyMessageRecipients(input);
-  }
-
-  // Everything below is idempotent: re-running it after a crash is harmless.
-
-  if (conversationId) {
-    await prisma.conversation.update({
-      where: { id: conversationId },
-      data: { updatedAt: new Date() },
-    });
-  }
 
   let inboxTargets: string[];
   if (conversationId) {
     inboxTargets = participantIds;
   } else if (projectId && !taskId) {
     const members = await prisma.projectMember.findMany({
-      where: { projectId },
+      where: {
+        projectId,
+        role: { not: "CLIENT" },
+        user: { systemRole: { not: "CLIENT" } },
+        OR: [{ roleId: null }, { projectRole: { isClient: false } }],
+      },
       select: { userId: true },
     });
     inboxTargets = members.map((m) => m.userId);
     if (!inboxTargets.includes(userId)) inboxTargets.push(userId);
   } else {
-    // Task threads surface in the inbox only for the people the comment
-    // names (plus the author), as before — candidates may now be the whole
-    // project, but that is for the notification level filter, not the inbox.
     inboxTargets = [...(mentionedIds ?? uniqueRecipients), userId];
   }
 
@@ -147,6 +137,72 @@ export async function fanOutMessageSideEffects(
       skipDuplicates: true,
     });
   }
+  return cursorTargets;
+}
+
+export async function fanOutMessageSideEffects(
+  input: MessageFanOutInput,
+  opts: {
+    /** Notifications were already created (worker retry) — do the rest only. */
+    skipNotifications?: boolean;
+    /** Cursors were already seeded before push — skip createMany. */
+    skipReadCursors?: boolean;
+  } = {},
+) {
+  const {
+    conversationId,
+    projectId,
+    taskId,
+    userId,
+    isClientRoom,
+    participantIds,
+    uniqueRecipients,
+    mentionedIds,
+    threadId,
+    authorName,
+    preview,
+    asBot,
+    inboxMentionIds,
+  } = input;
+
+  // Everything below (except notify) is idempotent. Seed cursors before push
+  // so the first message to a recipient can get a delivered tick.
+  if (!opts.skipReadCursors) {
+    await ensureInboxReadCursors(input);
+  }
+
+  if (!opts.skipNotifications) {
+    await notifyMessageRecipients(input);
+  }
+
+  if (conversationId) {
+    await prisma.conversation.update({
+      where: { id: conversationId },
+      data: { updatedAt: new Date() },
+    });
+  }
+
+  let inboxTargets: string[];
+  if (conversationId) {
+    inboxTargets = participantIds;
+  } else if (projectId && !taskId) {
+    const members = await prisma.projectMember.findMany({
+      where: {
+        projectId,
+        role: { not: "CLIENT" },
+        user: { systemRole: { not: "CLIENT" } },
+        OR: [{ roleId: null }, { projectRole: { isClient: false } }],
+      },
+      select: { userId: true },
+    });
+    inboxTargets = members.map((m) => m.userId);
+    if (!inboxTargets.includes(userId)) inboxTargets.push(userId);
+  } else {
+    // Task threads surface in the inbox only for the people the comment
+    // names (plus the author), as before — candidates may now be the whole
+    // project, but that is for the notification level filter, not the inbox.
+    inboxTargets = [...(mentionedIds ?? uniqueRecipients), userId];
+  }
 
   await broadcastInboxPreview(inboxTargets, {
     threadId,
@@ -158,5 +214,6 @@ export async function fanOutMessageSideEffects(
     lastAuthor: authorName,
     lastMessage: preview,
     lastAt: new Date().toISOString(),
+    mentionedIds: inboxMentionIds ?? [],
   });
 }

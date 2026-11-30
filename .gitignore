@@ -25,6 +25,8 @@
 # misc
 .DS_Store
 *.pem
+/status.md
+dump.rdb
 
 # debug
 npm-debug.log*
@@ -44,3 +46,7 @@ yarn-error.log*
 next-env.d.ts
 
 /src/generated/prisma
+
+# local stack (npm run local)
+.overmind.local.sock
+.local/

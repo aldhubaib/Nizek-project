@@ -79,6 +79,7 @@ import {
 } from "@/lib/read-receipts";
 import { ClientChatPeopleManager } from "@/components/messages/client-chat-people";
 import { ClientIssueSlideOver } from "@/components/messages/client-issue-slide-over";
+import { canDeleteForEveryone } from "@/lib/message-delete";
 import {
   toggleReaction,
   deleteMessage as deleteMessageAction,
@@ -116,6 +117,7 @@ import {
   retryOutboxEntry,
   discardOutboxEntry,
   useThreadOutbox,
+  type VoiceMeta,
 } from "@/lib/message-outbox";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "@/lib/upload-limits";
 import {
@@ -1121,7 +1123,7 @@ export function ThreadChat({
 
   // Send a finished recording through the normal attachment pipeline.
   const sendVoice = useCallback(
-    (file: File) => {
+    (file: File, voice?: VoiceMeta) => {
       if (!threadKey) return;
       const replyId = replyTo;
       setReplyTo(null);
@@ -1130,7 +1132,7 @@ export function ThreadChat({
         target,
         body: "",
         replyToId: replyId,
-        files: [{ key: `voice-${Date.now()}`, file, previewUrl: null }],
+        files: [{ key: `voice-${Date.now()}`, file, previewUrl: null, voice }],
       });
       scrollToBottom();
     },
@@ -1206,12 +1208,15 @@ export function ThreadChat({
 
   const handleDelete = useCallback((id: string) => {
     if (readOnly) return;
+    const message = messages.find((m) => m.id === id);
     setSelectedId(null);
     setMessages((prev) => prev.filter((m) => m.id !== id));
+    const everyone =
+      message != null && canDeleteForEveryone(message.createdAt, message.authorId, currentMemberId);
     startTransition(async () => {
-      await deleteMessageAction(id);
+      await deleteMessageAction(id, everyone ? "everyone" : "me");
     });
-  }, [readOnly]);
+  }, [readOnly, messages, currentMemberId]);
 
   // Reads through a ref so the callback identity stays stable — depending on
   // `messages` here re-renders every memoized MessageRow on each new message.

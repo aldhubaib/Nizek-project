@@ -17,6 +17,7 @@ import {
   NIZEK_BOT_NAME,
 } from "@/lib/deadline-reminder-payload";
 import { ALL_MENTION_NAME } from "@/lib/mentions";
+import { messageSearchText } from "@/lib/message-search";
 
 /** Days until due: positive = before due, 0 = due today, negative = overdue. */
 export {
@@ -135,6 +136,7 @@ export async function sendDeadlineReminderForNote(options: {
         projectId: note.projectId,
         authorId: options.authorId,
         body,
+        searchText: messageSearchText(body),
         kind: "deadline_reminder",
         mentions: {
           create: mentionIds.map((memberId) => ({ memberId })),
@@ -208,7 +210,14 @@ export async function sendDeadlineReminderForNote(options: {
     if (rows.length > 0) {
       void enqueuePush(
         rows.map((r) => r.recipientId),
-        { title, body: preview, url: linkUrl, tag: pushTag, type: "deadline" },
+        {
+          title,
+          body: preview,
+          url: linkUrl,
+          tag: pushTag,
+          type: "deadline",
+          threadId: `project-${note.projectId}`,
+        },
       );
     }
   }
@@ -224,6 +233,7 @@ export async function sendDeadlineReminderForNote(options: {
     lastAuthor: NIZEK_BOT_NAME,
     lastMessage: preview,
     lastAt: new Date().toISOString(),
+    mentionedIds: mentionIds,
   });
 
   return { ok: true, messageId: message.id };

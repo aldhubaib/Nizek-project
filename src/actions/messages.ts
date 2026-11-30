@@ -3,6 +3,18 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { isImpersonating, requireUser } from "@/lib/auth";
+import { resolveThreadAccess } from "@/lib/chat-auth";
+import { chatPushFields } from "@/lib/chat-push-copy";
+import { isClientAccount } from "@/lib/client-role";
+import {
+  isClientMessageIdUniqueError,
+  normalizeClientMessageId,
+} from "@/lib/client-message-id";
+import { INTERNAL_MESSAGE_KIND_TOKEN } from "@/lib/internal-message-token";
+import {
+  resolveSafeMessageKind,
+  validateMessageAttachments,
+} from "@/lib/upload-validation";
 import { hasProjectAccess } from "@/lib/project-access";
 import { getActiveContract } from "@/lib/contract-rules";
 import {
@@ -14,6 +26,7 @@ import { unreadCountsFor } from "@/lib/notify";
 import { resolveProjectMentionIds } from "@/lib/project-mentions";
 import {
   decodeDeadlineReminderPayload,
+  deadlineReminderPreview,
   isDeadlineReminderMessage,
   NIZEK_BOT_AUTHOR_ID,
   NIZEK_BOT_NAME,
@@ -66,11 +79,19 @@ import {
 } from "@/lib/centrifugo";
 import { NOTIFICATION_READ, TYPING_EVENT } from "@/lib/channels";
 import { threadPushTag } from "@/lib/notification-read";
+import { enqueueMobileBadgeSync } from "@/lib/push-queue";
+import { resolveMobileThreadMeta } from "@/lib/mobile/thread-meta";
+import { unreadMarkPlan } from "@/lib/unread-mark";
 import { MAX_MESSAGE_CHARS, messageTooLongError } from "@/lib/message-limits";
+import { canDeleteForEveryone } from "@/lib/message-delete";
+import { messageSearchText } from "@/lib/message-search";
+import { cleanVoiceDuration, cleanVoiceWaveform, readVoiceWaveform } from "@/lib/voice-note-meta";
 import {
   countInboxMessageUnreads,
-  sumInboxMessageUnreads,
+  countUnreadInboxChats,
+  mentionUnreadThreadIds,
 } from "@/lib/inbox-unread";
+import { isThreadNotificationLevel, type ThreadNotificationLevel } from "@/lib/notification-prefs";
 import {
   assertCanPostClientConversation,
   canAccessClientConversation,
@@ -137,17 +158,41 @@ function toDisplayBody(body: string): string {
   return body.replace(MENTION_RE, "@$1");
 }
 
+function safeCardPreview(fn: () => string | null): string | null {
+  try {
+    return fn();
+  } catch {
+    return null;
+  }
+}
+
 function inboxPreview(body: string): string {
-  const activity = decodeNoteActivityPayload(body);
-  if (activity) return noteActivityPreview(activity);
-  const issue = decodeClientIssuePayload(body);
-  if (issue) return clientIssuePreview(issue);
-  const note = decodeNoteCommentPayload(body);
-  if (note?.comment) return note.comment;
-  const task = decodeTaskCommentPayload(body);
-  if (task?.comment) return task.comment;
-  const bypass = decodeProofBypassPayload(body);
-  if (bypass) return proofBypassPreview(bypass);
+  const cardPreview =
+    safeCardPreview(() => {
+      const activity = decodeNoteActivityPayload(body);
+      return activity ? noteActivityPreview(activity) : null;
+    }) ??
+    safeCardPreview(() => {
+      const issue = decodeClientIssuePayload(body);
+      return issue ? clientIssuePreview(issue) : null;
+    }) ??
+    safeCardPreview(() => {
+      const note = decodeNoteCommentPayload(body);
+      return note?.comment ?? null;
+    }) ??
+    safeCardPreview(() => {
+      const task = decodeTaskCommentPayload(body);
+      return task?.comment ?? null;
+    }) ??
+    safeCardPreview(() => {
+      const bypass = decodeProofBypassPayload(body);
+      return bypass ? proofBypassPreview(bypass) : null;
+    }) ??
+    safeCardPreview(() => {
+      const reminder = decodeDeadlineReminderPayload(body);
+      return reminder ? deadlineReminderPreview(reminder) : null;
+    });
+  if (cardPreview) return cardPreview;
   return toDisplayBody(body) || "📎 Attachment";
 }
 
@@ -249,16 +294,25 @@ export type MessageAttachment = {
   contentType: string | null;
   sizeBytes: number | null;
   isImage: boolean;
+  /** Voice notes recorded by a client that measures them. */
+  durationMs?: number | null;
+  waveform?: number[] | null;
 };
 
 // A message's reactions grouped by emoji. Each client derives count + "mine".
 export type ReactionSummary = { emoji: string; memberIds: string[] };
 
-// Server-side allowlist so arbitrary strings can't be stored as reactions.
-const ALLOWED_EMOJIS = ["👍", "❤️", "😂", "🎉", "✅", "👀"];
+// Keep this in sync with REACTION_EMOJIS in the phone app.
+const ALLOWED_EMOJIS = [
+  "👍", "❤️", "😂", "😮", "😢", "🙏",
+  "🔥", "🎉", "👏", "✅", "👀", "💯",
+  "😍", "🤔", "😭", "🤣", "🙌", "👎",
+  "💪", "✨", "🤝", "😴", "🤯", "🥳",
+];
 
 export type MessageDTO = {
   id: string;
+  clientMessageId?: string | null;
   taskId: string | null;
   projectId: string | null;
   conversationId: string | null;
@@ -285,14 +339,48 @@ type AttachmentInput = {
   url: string;
   fileSize?: number | null;
   mimeType?: string | null;
+  durationMs?: number | null;
+  waveform?: number[] | null;
 };
+
+const ATTACHMENT_SELECT = {
+  id: true,
+  filename: true,
+  url: true,
+  fileSize: true,
+  mimeType: true,
+  durationMs: true,
+  waveform: true,
+} as const;
+
+function toMessageAttachment(a: {
+  id: string;
+  filename: string;
+  url: string;
+  fileSize: number | null;
+  mimeType: string | null;
+  durationMs: number | null;
+  waveform: unknown;
+}): MessageAttachment {
+  return {
+    id: a.id,
+    name: a.filename,
+    url: a.url,
+    contentType: a.mimeType,
+    sizeBytes: a.fileSize,
+    isImage: isImageType(a.mimeType),
+    ...(a.durationMs != null ? { durationMs: a.durationMs, waveform: readVoiceWaveform(a.waveform) } : {}),
+  };
+}
 
 type SendMessageInput = {
   body: string;
+  clientMessageId?: string | null;
   taskId?: string | null;
   projectId?: string | null;
   conversationId?: string | null;
   kind?: string;
+  _internalKindToken?: string;
   attachments?: AttachmentInput[];
   replyToId?: string;
 };
@@ -417,6 +505,8 @@ export type ThreadMessage = {
 export type ThreadMessagesPage = {
   messages: ThreadMessage[]; // oldest → newest
   hasMore: boolean;
+  /** True when the page was loaded around an older message and newer ones remain. */
+  hasMoreNewer: boolean;
   /** When this viewer last read the thread. Null = caught up / never read. */
   lastReadAt: string | null;
   /** Other people's messages after lastReadAt. */
@@ -441,7 +531,7 @@ const THREAD_MESSAGE_INCLUDE = {
     orderBy: { createdAt: "asc" },
   },
   attachments: {
-    select: { id: true, filename: true, url: true, fileSize: true, mimeType: true },
+    select: ATTACHMENT_SELECT,
     orderBy: { createdAt: "asc" },
   },
   task: { select: { id: true, taskNumber: true, title: true, projectId: true } },
@@ -458,51 +548,19 @@ async function resolveThreadScope(
     conversationId?: string | null;
   },
 ): Promise<ThreadScope> {
-  let where: ThreadWhere;
-  let isClientRoom = false;
-  if (input.conversationId) {
-    const convoMeta = await prisma.conversation.findUnique({
-      where: { id: input.conversationId },
-      select: { id: true, kind: true },
-    });
-    if (!convoMeta) throw new Error("Permission denied");
-    if (convoMeta.kind === ANNOUNCEMENTS_CONVERSATION_KIND) {
-      if (!canReadAnnouncements(user)) throw new Error("Permission denied");
-    } else if (convoMeta.kind === CLIENT_CONVERSATION_KIND) {
-      const access = await canAccessClientConversation(input.conversationId, user);
-      if (!access.ok) throw new Error("Permission denied");
-      isClientRoom = true;
-    } else {
-      const convo = await prisma.conversation.findFirst({
-        where: {
-          id: input.conversationId,
-          participants: { some: { memberId: user.id } },
-        },
-        select: { id: true },
-      });
-      if (!convo) throw new Error("Permission denied");
-    }
-    where = { conversationId: input.conversationId };
-  } else if (input.taskId) {
-    if (isClientUser(user)) throw new Error("Permission denied");
-    const task = await prisma.task.findFirst({
-      where: { id: input.taskId },
-      select: { projectId: true },
-    });
-    if (!task) throw new Error("Not found");
-    if (!(await hasProjectAccess(task.projectId)))
-      throw new Error("Permission denied");
-    where = { taskId: input.taskId };
-  } else if (input.projectId) {
-    if (isClientUser(user)) throw new Error("Permission denied");
-    if (!(await hasProjectAccess(input.projectId)))
-      throw new Error("Permission denied");
-    // Internal project chat only — never fold client-room messages in.
-    where = { projectId: input.projectId, conversationId: null };
-  } else {
+  if (!input.conversationId && !input.taskId && !input.projectId) {
     throw new Error("No thread specified");
   }
-  return { where, isClientRoom };
+  const access = await resolveThreadAccess(user, input);
+  if (!access.allowed) throw new Error("Permission denied");
+
+  const where: ThreadWhere = input.conversationId
+    ? { conversationId: input.conversationId }
+    : input.taskId
+      ? { taskId: input.taskId }
+      : { projectId: input.projectId!, conversationId: null };
+
+  return { where, isClientRoom: access.isClientRoom };
 }
 
 /** Rows (oldest → newest) to the wire shape. */
@@ -541,14 +599,7 @@ async function toThreadMessages(
       updatedAt: c.updatedAt.toISOString(),
       edited,
       replyToId: c.replyToId ?? null,
-      attachments: c.attachments.map((a) => ({
-        id: a.id,
-        name: a.filename,
-        url: a.url,
-        contentType: a.mimeType,
-        sizeBytes: a.fileSize,
-        isImage: isImageType(a.mimeType),
-      })),
+      attachments: c.attachments.map(toMessageAttachment),
       reactions: [...byEmoji.entries()].map(([emoji, memberIds]) => ({ emoji, memberIds })),
       kind: c.kind,
       task: c.task
@@ -607,13 +658,66 @@ export async function getThreadMessages(input: {
   projectId?: string | null;
   conversationId?: string | null;
   cursorId?: string;
+  /** Load a window centered on this message instead of the newest page. */
+  aroundId?: string;
 }): Promise<ThreadMessagesPage> {
   const user = await requireUser();
   const scope = await resolveThreadScope(user, input);
   const { where } = scope;
 
+  if (input.aroundId) {
+    const target = await prisma.message.findFirst({
+      where: { id: input.aroundId, ...where, deletedAt: null, hides: { none: { userId: user.id } } },
+      include: THREAD_MESSAGE_INCLUDE,
+    });
+    if (target) {
+    const olderThan = {
+      OR: [
+        { createdAt: { lt: target.createdAt } },
+        { createdAt: target.createdAt, id: { lt: target.id } },
+      ],
+    };
+    const newerThan = {
+      OR: [
+        { createdAt: { gt: target.createdAt } },
+        { createdAt: target.createdAt, id: { gt: target.id } },
+      ],
+    };
+    const [older, newer] = await Promise.all([
+      prisma.message.findMany({
+        where: { ...where, deletedAt: null, hides: { none: { userId: user.id } }, ...olderThan },
+        include: THREAD_MESSAGE_INCLUDE,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: THREAD_PAGE_SIZE + 1,
+      }),
+      prisma.message.findMany({
+        where: { ...where, deletedAt: null, hides: { none: { userId: user.id } }, ...newerThan },
+        include: THREAD_MESSAGE_INCLUDE,
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        take: THREAD_PAGE_SIZE + 1,
+      }),
+    ]);
+    const hasMore = older.length > THREAD_PAGE_SIZE;
+    const hasMoreNewer = newer.length > THREAD_PAGE_SIZE;
+    const page = [
+      ...older.slice(0, THREAD_PAGE_SIZE).reverse(),
+      target,
+      ...newer.slice(0, THREAD_PAGE_SIZE),
+    ];
+    const messages = await toThreadMessages(user, page, scope);
+    const unread = await resolveThreadUnreadCursor(user.id, input, where);
+    return {
+      messages,
+      hasMore,
+      hasMoreNewer,
+      lastReadAt: unread.lastReadAt,
+      unreadCount: unread.unreadCount,
+    };
+    }
+  }
+
   const rows = await prisma.message.findMany({
-    where: { ...where, deletedAt: null },
+    where: { ...where, deletedAt: null, hides: { none: { userId: user.id } } },
     include: THREAD_MESSAGE_INCLUDE,
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: THREAD_PAGE_SIZE + 1,
@@ -628,7 +732,13 @@ export async function getThreadMessages(input: {
     ? { lastReadAt: null, unreadCount: 0 }
     : await resolveThreadUnreadCursor(user.id, input, where);
 
-  return { messages, hasMore, lastReadAt: unread.lastReadAt, unreadCount: unread.unreadCount };
+  return {
+    messages,
+    hasMore,
+    hasMoreNewer: false,
+    lastReadAt: unread.lastReadAt,
+    unreadCount: unread.unreadCount,
+  };
 }
 
 // ─── Thread catch-up ─────────────────────────────────────────────────────────
@@ -668,9 +778,9 @@ export async function getThreadChangesSince(
   const { where } = scope;
   const serverTime = new Date();
 
-  const [rows, deleted] = await Promise.all([
+  const [rows, deleted, hidden] = await Promise.all([
     prisma.message.findMany({
-      where: { ...where, deletedAt: null, updatedAt: { gt: since } },
+      where: { ...where, deletedAt: null, hides: { none: { userId: user.id } }, updatedAt: { gt: since } },
       include: THREAD_MESSAGE_INCLUDE,
       orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       take: THREAD_CHANGES_CAP + 1,
@@ -679,6 +789,11 @@ export async function getThreadChangesSince(
       where: { ...where, deletedAt: { gt: since } },
       select: { id: true },
       orderBy: { deletedAt: "desc" },
+      take: THREAD_CHANGES_CAP,
+    }),
+    prisma.messageHidden.findMany({
+      where: { userId: user.id, createdAt: { gt: since }, message: where },
+      select: { messageId: true },
       take: THREAD_CHANGES_CAP,
     }),
   ]);
@@ -690,7 +805,7 @@ export async function getThreadChangesSince(
 
   return {
     messages,
-    deletedIds: deleted.map((d) => d.id),
+    deletedIds: [...new Set([...deleted.map((d) => d.id), ...hidden.map((h) => h.messageId)])],
     serverTime: serverTime.toISOString(),
     truncated,
   };
@@ -724,32 +839,8 @@ async function userCanAccessMessage(
     taskId: string | null;
   },
 ): Promise<boolean> {
-  if (message.conversationId) {
-    const convo = await prisma.conversation.findUnique({
-      where: { id: message.conversationId },
-      select: { kind: true },
-    });
-    if (!convo) return false;
-    if (convo.kind === CLIENT_CONVERSATION_KIND) {
-      const access = await canAccessClientConversation(
-        message.conversationId,
-        user,
-      );
-      return access.ok;
-    }
-    const part = await prisma.conversationParticipant.findFirst({
-      where: {
-        conversationId: message.conversationId,
-        memberId: user.id,
-      },
-      select: { id: true },
-    });
-    return Boolean(part);
-  }
-  const projectId = message.projectId;
-  if (!projectId) return false;
-  if (isClientUser(user)) return false;
-  return hasProjectAccess(projectId);
+  const access = await resolveThreadAccess(user, message);
+  return access.allowed;
 }
 
 export async function toggleImportantMessage(
@@ -811,7 +902,7 @@ export async function listImportantMessages(target?: {
   const rows = await prisma.importantMessage.findMany({
     where: {
       userId: user.id,
-      message: { ...(threadFilter ?? {}), deletedAt: null },
+      message: { ...(threadFilter ?? {}), deletedAt: null, hides: { none: { userId: user.id } } },
     },
     orderBy: { createdAt: "desc" },
     take: 100,
@@ -862,7 +953,9 @@ export async function listImportantMessages(target?: {
         : (m.project?.name ?? "Chat");
     out.push({
       id: m.id,
-      body: toDisplayBody(m.body),
+      // Cards (reminders, comments, proof requests…) read as their summary,
+      // not the payload they're stored as.
+      body: inboxPreview(m.body),
       createdAt: m.createdAt.toISOString(),
       authorName: m.author.name ?? m.author.email ?? "Someone",
       threadId,
@@ -995,13 +1088,25 @@ export async function sendMessage(
     const user = await requireUser();
 
     const body = input.body.trim();
-    const attachmentsInput = input.attachments ?? [];
-    if (!body && attachmentsInput.length === 0) {
+    const rawAttachments = input.attachments ?? [];
+    if (!body && rawAttachments.length === 0) {
       throw new Error("Message is empty");
     }
     if (body.length > MAX_MESSAGE_CHARS) {
       throw new Error(messageTooLongError(body.length));
     }
+    const attachmentCheck = validateMessageAttachments(rawAttachments, {
+      r2PublicUrl: process.env.R2_PUBLIC_URL,
+    });
+    if (!attachmentCheck.ok) {
+      throw new Error(attachmentCheck.error);
+    }
+    const attachmentsInput = attachmentCheck.attachments;
+    const safeKind = resolveSafeMessageKind(
+      input.kind,
+      input._internalKindToken,
+      INTERNAL_MESSAGE_KIND_TOKEN,
+    );
 
     let taskId = input.taskId ?? null;
     let projectId = input.projectId ?? null;
@@ -1068,6 +1173,7 @@ export async function sendMessage(
         projectLogoUrl = access.project?.logoUrl ?? convoMeta.project?.logoUrl ?? null;
         groupName = `${projectName} · Client`;
       } else {
+        if (isClientUser(user)) throw new Error("Permission denied");
         const isParticipant = convoMeta.participants.some(
           (p) => p.memberId === user.id,
         );
@@ -1210,7 +1316,48 @@ export async function sendMessage(
       );
     }
 
-    const { dto, event } = await prisma.$transaction(async (tx) => {
+    const clientMessageId = normalizeClientMessageId(input.clientMessageId);
+
+    const findExistingByClientId = async (): Promise<MessageDTO | null> => {
+      if (!clientMessageId) return null;
+      const existing = await prisma.message.findUnique({
+        where: {
+          authorId_clientMessageId: { authorId: user.id, clientMessageId },
+        },
+        include: {
+          author: { select: { id: true, name: true, email: true, imageUrl: true } },
+          attachments: { select: ATTACHMENT_SELECT },
+        },
+      });
+      if (!existing) return null;
+      return {
+        id: existing.id,
+        clientMessageId: existing.clientMessageId,
+        taskId: existing.taskId,
+        projectId: existing.projectId,
+        conversationId: existing.conversationId,
+        kind: existing.kind,
+        authorId: existing.authorId,
+        authorName: existing.author.name ?? existing.author.email ?? "Someone",
+        authorImageUrl: existing.author.imageUrl ?? null,
+        body: toDisplayBody(existing.body),
+        createdAt: existing.createdAt.toISOString(),
+        attachments: existing.attachments.map(toMessageAttachment),
+        replyToId: existing.replyToId ?? null,
+        task:
+          existing.taskId && existing.projectId
+            ? { id: existing.taskId, projectId: existing.projectId, number: taskNumber, title: taskTitle }
+            : null,
+        mentions: parseMentionNames(existing.body),
+      };
+    };
+
+    const existingDto = await findExistingByClientId();
+    if (existingDto) return existingDto;
+
+    let txResult: { dto: MessageDTO; event: Awaited<ReturnType<typeof writeMessageEvent>> };
+    try {
+      txResult = await prisma.$transaction(async (tx) => {
       const message = await tx.message.create({
         data: {
           taskId,
@@ -1218,38 +1365,41 @@ export async function sendMessage(
           conversationId,
           replyToId: input.replyToId ?? null,
           authorId: user.id,
+          clientMessageId,
           body,
-          kind: input.kind ?? "message",
+          searchText: messageSearchText(
+            body,
+            attachmentsInput.map((file) => file.filename),
+          ),
+          kind: safeKind,
           mentions: mentionedIds.length
             ? { create: mentionedIds.map((id) => ({ memberId: id })) }
             : undefined,
           attachments: attachmentsInput.length
             ? {
-                create: attachmentsInput.map((a) => ({
-                  filename: a.filename,
-                  url: a.url,
-                  fileSize: a.fileSize ?? null,
-                  mimeType: a.mimeType ?? null,
-                })),
+                create: attachmentsInput.map((a) => {
+                  const audio = Boolean(a.mimeType?.startsWith("audio/"));
+                  const durationMs = audio ? cleanVoiceDuration(a.durationMs) : null;
+                  const waveform = durationMs != null ? cleanVoiceWaveform(a.waveform) : null;
+                  return {
+                    filename: a.filename,
+                    url: a.url,
+                    fileSize: a.fileSize ?? null,
+                    mimeType: a.mimeType ?? null,
+                    durationMs,
+                    ...(waveform ? { waveform } : {}),
+                  };
+                }),
               }
             : undefined,
         },
         include: {
           author: { select: { id: true, name: true, email: true, imageUrl: true } },
-          attachments: {
-            select: { id: true, filename: true, url: true, fileSize: true, mimeType: true },
-          },
+          attachments: { select: ATTACHMENT_SELECT },
         },
       });
 
-      const attachments: MessageAttachment[] = message.attachments.map((a) => ({
-        id: a.id,
-        name: a.filename,
-        url: a.url,
-        contentType: a.mimeType,
-        sizeBytes: a.fileSize,
-        isImage: isImageType(a.mimeType),
-      }));
+      const attachments: MessageAttachment[] = message.attachments.map(toMessageAttachment);
 
       const authorName = message.author.name ?? message.author.email ?? "Someone";
       const noteCommentPayload = isNoteCommentMessage(message.kind)
@@ -1323,6 +1473,7 @@ export async function sendMessage(
 
       const dto: MessageDTO = {
         id: message.id,
+        clientMessageId: message.clientMessageId,
         taskId,
         projectId,
         conversationId,
@@ -1345,18 +1496,34 @@ export async function sendMessage(
         proofBypass: proofBypassPayload,
       };
 
-      // Recipients + notification (mention-driven; DMs notify all participants).
+      // Recipients + notification. The per-thread level (all / mentions / none)
+      // decides who actually gets one. Default is every message. Project and
+      // task candidates are every non-client member, so someone who left the
+      // default really gets every message, and Mentions only keeps `namedIds`.
       let url: string;
       let threadId: string;
-      // Candidates for a notification. The per-thread level filter (in
-      // notify.ts) decides who actually gets one: "all" / "mentions" / "none",
-      // defaulting to every message in conversations and mentions only in
-      // project and task threads. Project and task candidates are therefore
-      // every non-client member, not just the mentioned ones, so a member who
-      // chose "every message" for a thread really gets every message.
       let recipients: string[];
-      /** Who this message names — what level "mentions" keys on. */
+      /** Body @mentions plus the person a reply answers. Mentions level keys on this. */
       let namedIds: string[] = mentionedIds;
+      let replyAuthorId: string | null = announcementReplyAuthorId;
+      if (input.replyToId && !replyAuthorId) {
+        const parent = await tx.message.findFirst({
+          where: {
+            id: input.replyToId,
+            deletedAt: null,
+            authorId: { not: user.id },
+            ...(conversationId
+              ? { conversationId }
+              : {
+                  projectId,
+                  conversationId: null,
+                  ...(taskId ? { taskId } : { taskId: null }),
+                }),
+          },
+          select: { authorId: true },
+        });
+        replyAuthorId = parent?.authorId ?? null;
+      }
       if (conversationId) {
         url = `/dashboard/messages/conv-${conversationId}`;
         threadId = `conv-${conversationId}`;
@@ -1381,27 +1548,23 @@ export async function sendMessage(
           ...new Set([...members.map((m) => m.userId), ...mentionedIds]),
         ].filter((id) => id !== user.id);
       }
+      if (replyAuthorId) namedIds = [...new Set([replyAuthorId, ...namedIds])];
 
-      const notifyType =
+      const notifyType = input.kind === "rejection" ? "rejection" : "message";
+      // Slack-shaped banner. The bold line is the room. The sender leads the
+      // message. A direct message has no room, so the bold line is the person.
+      const place = conversationId ? groupName || null : projectName || "Project";
+      const messageText =
         input.kind === "rejection"
-          ? "rejection"
-          : conversationId || mentionedIds.length === 0
-            ? "message"
-            : "mention";
-      // Where the message came from, right in the OS banner: the group name, an
-      // explicit "Direct message", or the task's project. Kept short — iOS
-      // truncates banner titles around 30 characters, so anything appended after
-      // "mentioned you in …" was never visible. Author first, context right
-      // after, and the task name moves into the body (which gets two lines).
-      const title = conversationId
-        ? `${authorName} · ${groupName || "Direct message"}`
-        : input.kind === "rejection"
-          ? `${authorName} declined "${taskTitle}"`
-          : `${authorName} · ${projectName}`;
-      const notifBody =
-        taskTitle && input.kind !== "rejection"
-          ? `"${taskTitle}" — ${preview}`
-          : preview;
+          ? `declined "${taskTitle}"`
+          : taskTitle
+            ? `"${taskTitle}" — ${preview}`
+            : preview;
+      const { title, notifBody } = chatPushFields({
+        authorName,
+        place,
+        message: messageText,
+      });
       // DMs and groups show the sender's face; project threads show the project
       // logo. The service worker falls back to the app icon when neither exists.
       const notifIcon =
@@ -1442,6 +1605,8 @@ export async function sendMessage(
             participantIds,
             uniqueRecipients,
             mentionedIds: namedIds.filter((id) => id !== user.id),
+            inboxMentionIds: mentionedIds.filter((id) => id !== user.id),
+            skipMobile: Boolean(noteCommentThreadId || taskHighlightThreadId),
             notifyType,
             title,
             notifBody,
@@ -1456,7 +1621,16 @@ export async function sendMessage(
       });
 
       return { dto, event };
-    });
+      });
+    } catch (err) {
+      if (isClientMessageIdUniqueError(err)) {
+        const dup = await findExistingByClientId();
+        if (dup) return dup;
+      }
+      throw err;
+    }
+
+    const { dto, event } = txResult;
 
     // After commit. If Redis is down this logs and returns; the worker's
     // 20s sweep picks the row up as soon as the queue is reachable again.
@@ -1523,7 +1697,10 @@ export async function publishTypingEvent(channel: string): Promise<void> {
     if (convo.kind === CLIENT_CONVERSATION_KIND) {
       const access = await canAccessClientConversation(conversationId, user);
       if (!access.ok || !access.canPost) return;
-    } else if (!convo.participants.some((p) => p.memberId === user.id)) {
+    } else if (
+      isClientUser(user) ||
+      !convo.participants.some((p) => p.memberId === user.id)
+    ) {
       return;
     }
 
@@ -1535,6 +1712,18 @@ export async function publishTypingEvent(channel: string): Promise<void> {
   } else if (namespace === "project") {
     if (isClientUser(user)) return;
     if (!(await hasProjectAccess(rest))) return;
+    const members = await prisma.projectMember.findMany({
+      where: {
+        projectId: rest,
+        role: { not: "CLIENT" },
+        user: { systemRole: { not: "CLIENT" } },
+        OR: [{ roleId: null }, { projectRole: { isClient: false } }],
+      },
+      select: { userId: true },
+    });
+    for (const member of members) {
+      if (member.userId !== user.id) extraUserChannels.push(userChannel(member.userId));
+    }
   } else if (namespace === "task") {
     if (isClientUser(user)) return;
     const task = await prisma.task.findFirst({
@@ -1548,7 +1737,12 @@ export async function publishTypingEvent(channel: string): Promise<void> {
 
   await broadcastEphemeral(
     [trimmed, ...extraUserChannels],
-    { type: TYPING_EVENT, memberId: user.id, channel: trimmed },
+    {
+      type: TYPING_EVENT,
+      memberId: user.id,
+      name: user.name?.trim() || user.email,
+      channel: trimmed,
+    },
   );
 }
 
@@ -1567,6 +1761,9 @@ export async function markThreadRead(target: {
   conversationId?: string | null;
 }): Promise<{ unread: number; inboxUnread: number } | void> {
   const user = await requireUser();
+
+  const access = await resolveThreadAccess(user, target);
+  if (!access.allowed) throw new Error("Permission denied");
 
   const linkUrl = target.conversationId
     ? `/dashboard/messages/conv-${target.conversationId}`
@@ -1601,18 +1798,27 @@ export async function markThreadRead(target: {
         userId: user.id,
         threadId: inboxThreadId,
         lastReadAt: now,
+        lastDeliveredAt: now,
+        markedUnread: false,
       },
-      update: { lastReadAt: now },
+      update: { lastReadAt: now, lastDeliveredAt: now, markedUnread: false },
     });
   }
 
-  // DMs: advance lastReadAt so senders can show read receipts.
+  // Advance participant cursor (DMs/groups) and broadcast `thread.read` on
+  // both conversations and project chats so senders see live blue ticks.
   if (target.conversationId) {
     await prisma.conversationParticipant.updateMany({
       where: { conversationId: target.conversationId, memberId: user.id },
       data: { lastReadAt: now },
     });
     void broadcast([conversationChannel(target.conversationId)], {
+      type: "thread.read",
+      memberId: user.id,
+      lastReadAt: now.toISOString(),
+    });
+  } else if (target.projectId && !target.taskId) {
+    void broadcast([projectChannel(target.projectId)], {
       type: "thread.read",
       memberId: user.id,
       lastReadAt: now.toISOString(),
@@ -1652,17 +1858,79 @@ export async function markThreadRead(target: {
     unread,
     inboxUnread,
   });
+  // Phones that are closed cannot hear the event above; push them the new
+  // badge number so the app icon matches what was just read here.
+  if (inboxThreadId) enqueueMobileBadgeSync(user.id);
   return { unread, inboxUnread };
 }
 
-/** Sum of unread messages across inbox threads. */
+/**
+ * Flag a chat so it looks unread on this account. Does not move lastReadAt
+ * and does not publish thread.read, so the other person's receipt stays.
+ */
+export async function markThreadUnread(threadId: string): Promise<void> {
+  const user = await requireUser();
+  if (await isImpersonating()) return;
+
+  const meta = await resolveMobileThreadMeta(threadId);
+  const target = meta.target;
+  const inboxThreadId = target.conversationId
+    ? `conv-${target.conversationId}`
+    : target.projectId && !target.taskId
+      ? `project-${target.projectId}`
+      : null;
+  if (!inboxThreadId) return;
+
+  const existing = await prisma.chatReadCursor.findUnique({
+    where: { userId_threadId: { userId: user.id, threadId: inboxThreadId } },
+    select: { threadId: true },
+  });
+
+  let clientRoomNeverOpened = false;
+  if (!existing && target.conversationId) {
+    const conv = await prisma.conversation.findUnique({
+      where: { id: target.conversationId },
+      select: { kind: true },
+    });
+    if (conv?.kind === CLIENT_CONVERSATION_KIND) {
+      const foreign = await prisma.message.count({
+        where: {
+          conversationId: target.conversationId,
+          deletedAt: null,
+          authorId: { not: user.id },
+        },
+      });
+      clientRoomNeverOpened = foreign > 0;
+    }
+  }
+
+  const plan = unreadMarkPlan({ hasCursor: Boolean(existing), clientRoomNeverOpened });
+  if (plan === "skip") return;
+  if (plan === "flag") {
+    await prisma.chatReadCursor.update({
+      where: { userId_threadId: { userId: user.id, threadId: inboxThreadId } },
+      data: { markedUnread: true },
+    });
+    return;
+  }
+  await prisma.chatReadCursor.create({
+    data: {
+      userId: user.id,
+      threadId: inboxThreadId,
+      lastReadAt: new Date(),
+      markedUnread: true,
+    },
+  });
+}
+
+/** Unread chats across the inbox (note-comment threads excluded). */
 export async function getInboxUnreadCount(): Promise<number> {
   const user = await requireUser();
-  return sumInboxMessageUnreads(user.id);
+  return countUnreadInboxChats(user.id);
 }
 
 /**
- * Edit own message body (within a reasonable window). Sets updatedAt via Prisma.
+ * Edit own message body. There is no time limit. Sets updatedAt via Prisma.
  */
 export async function editMessage(
   messageId: string,
@@ -1678,12 +1946,12 @@ export async function editMessage(
       select: {
         id: true,
         authorId: true,
-        createdAt: true,
         conversationId: true,
         projectId: true,
         taskId: true,
         kind: true,
         conversation: { select: { projectId: true } },
+        attachments: { select: { filename: true } },
       },
     });
     if (!message) throw new Error("Message not found");
@@ -1691,9 +1959,6 @@ export async function editMessage(
       throw new Error("You can only edit your own messages");
     if (message.kind !== "message")
       throw new Error("This message cannot be edited");
-    const ageMs = Date.now() - message.createdAt.getTime();
-    if (ageMs > 24 * 60 * 60 * 1000)
-      throw new Error("Messages can only be edited within 24 hours");
     if (message.conversationId) {
       const convo = await prisma.conversation.findUnique({
         where: { id: message.conversationId },
@@ -1707,7 +1972,14 @@ export async function editMessage(
     const { updated, event } = await prisma.$transaction(async (tx) => {
       const updated = await tx.message.update({
         where: { id: message.id },
-        data: { body: trimmed, editedAt: new Date() },
+        data: {
+          body: trimmed,
+          editedAt: new Date(),
+          searchText: messageSearchText(
+            trimmed,
+            message.attachments.map((file) => file.filename),
+          ),
+        },
         select: { id: true, body: true, updatedAt: true },
       });
 
@@ -1763,31 +2035,8 @@ export async function toggleReaction(
     });
     if (!message) throw new Error("Message not found");
 
-    if (message.conversationId === ANNOUNCEMENTS_CONVERSATION_ID) {
-      // No participant rows here — membership is every non-client user.
-      if (!canReadAnnouncements(user)) throw new Error("Permission denied");
-    } else if (message.conversationId) {
-      const convo = await prisma.conversation.findUnique({
-        where: { id: message.conversationId },
-        select: { kind: true },
-      });
-      if (!convo) throw new Error("Permission denied");
-      if (convo.kind === CLIENT_CONVERSATION_KIND) {
-        await assertCanPostClientConversation(message.conversationId, user);
-      } else {
-        const part = await prisma.conversationParticipant.findFirst({
-          where: {
-            conversationId: message.conversationId,
-            memberId: user.id,
-          },
-          select: { id: true },
-        });
-        if (!part) throw new Error("Permission denied");
-      }
-    } else if (message.projectId) {
-      if (!(await hasProjectAccess(message.projectId)))
-        throw new Error("Permission denied");
-    } else {
+    const access = await resolveThreadAccess(user, message);
+    if (!access.allowed || (access.isClientRoom && !access.canPost)) {
       throw new Error("Permission denied");
     }
 
@@ -1854,6 +2103,7 @@ export async function toggleReaction(
 
 export async function deleteMessage(
   messageId: string,
+  scope: "me" | "everyone" = "everyone",
 ): Promise<ActionResult<void>> {
   return safeAction("Delete message", async () => {
     const user = await requireUser();
@@ -1863,14 +2113,27 @@ export async function deleteMessage(
       select: {
         id: true,
         authorId: true,
+        createdAt: true,
         conversationId: true,
         projectId: true,
         taskId: true,
       },
     });
     if (!message) throw new Error("Message not found");
-    if (message.authorId !== user.id)
-      throw new Error("You can only delete your own messages");
+    await assertCanReadMessage(user, message);
+
+    if (scope === "me" || !canDeleteForEveryone(message.createdAt, message.authorId, user.id)) {
+      if (scope === "everyone") {
+        throw new Error("This message can only be deleted for you now");
+      }
+      await prisma.messageHidden.upsert({
+        where: { messageId_userId: { messageId: message.id, userId: user.id } },
+        create: { messageId: message.id, userId: user.id },
+        update: {},
+      });
+      return;
+    }
+
     if (message.conversationId) {
       const convo = await prisma.conversation.findUnique({
         where: { id: message.conversationId },
@@ -1911,11 +2174,47 @@ export async function deleteMessage(
   });
 }
 
+async function assertCanReadMessage(
+  user: { id: string; systemRole: string },
+  message: { authorId: string; conversationId: string | null; projectId: string | null },
+) {
+  if (message.authorId === user.id) return;
+  if (message.conversationId === ANNOUNCEMENTS_CONVERSATION_ID) {
+    if (!canReadAnnouncements(user)) throw new Error("Permission denied");
+    return;
+  }
+  if (message.conversationId) {
+    const convo = await prisma.conversation.findUnique({
+      where: { id: message.conversationId },
+      select: { kind: true },
+    });
+    if (!convo) throw new Error("Permission denied");
+    if (convo.kind === CLIENT_CONVERSATION_KIND) {
+      const access = await canAccessClientConversation(message.conversationId, user);
+      if (!access.ok) throw new Error("Permission denied");
+      return;
+    }
+    const part = await prisma.conversationParticipant.findFirst({
+      where: { conversationId: message.conversationId, memberId: user.id },
+      select: { id: true },
+    });
+    if (!part) throw new Error("Permission denied");
+    return;
+  }
+  if (message.projectId) {
+    if (!(await hasProjectAccess(message.projectId))) throw new Error("Permission denied");
+    return;
+  }
+  throw new Error("Permission denied");
+}
+
 // ─── Inbox ─────────────────────────────────────────────────────────────────
 
 export type InboxThread = {
   id: string; // project-<id> | conv-<id>
   kind: "project" | "direct" | "client" | "announcements";
+  /** A 1:1 direct message. Search lists these under People, not Chats. */
+  oneToOne?: boolean;
   name: string;
   subtitle: string;
   projectId: string | null;
@@ -1932,6 +2231,14 @@ export type InboxThread = {
   inactive: boolean;
   /** Client rooms: true when the viewer can open the thread but not post. */
   readOnly?: boolean;
+  /** A note's comment thread. The mobile inbox leaves these out; the panel keeps them. */
+  noteComment?: boolean;
+  /** Personal reminder. The unread count can still be zero; their receipt is unchanged. */
+  markedUnread?: boolean;
+  /** An unread message in this thread @mentions the viewer. A plain reply does not. */
+  mentionUnread?: boolean;
+  /** Resolved per-thread level. Missing means every message. */
+  notifications?: ThreadNotificationLevel;
 };
 
 export async function getInboxThreads(): Promise<InboxThread[]> {
@@ -1962,7 +2269,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
             },
           },
           messages: {
-            where: { deletedAt: null },
+            where: { deletedAt: null, hides: { none: { userId: user.id } } },
             orderBy: { createdAt: "desc" },
             take: 1,
             include: { author: { select: { id: true, name: true, email: true } } },
@@ -1976,28 +2283,31 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
       conversations = await loadClientConversations();
     }
 
-    return conversations.map((c) => {
-      const last = c.messages[0];
-      const name = c.project?.name ?? c.title ?? "Client chat";
-      return {
-        id: `conv-${c.id}`,
-        kind: "client" as const,
-        name,
-        subtitle: "Chatting with Nizek",
-        projectId: c.project?.id ?? null,
-        conversationId: c.id,
-        logoUrl: c.project?.logoUrl ?? null,
-        peerImageUrl: null,
-        peerMemberIds: [],
-        lastMessage: last ? inboxPreview(last.body) : "",
-        lastAuthor: last ? inboxLastAuthor(last, { clientRoom: true }) : "",
-        lastAt: last ? last.createdAt.toISOString() : "",
-        unread: unreadMap.get(`conv-${c.id}`) ?? 0,
-        avatar: generateColor(name),
-        initials: name.charAt(0).toUpperCase(),
-        inactive: c.project ? !getActiveContract(c.project.contracts) : false,
-      };
-    });
+    return finishInbox(
+      user.id,
+      conversations.map((c) => {
+        const last = c.messages[0];
+        const name = c.project?.name ?? c.title ?? "Client chat";
+        return {
+          id: `conv-${c.id}`,
+          kind: "client" as const,
+          name,
+          subtitle: "Chatting with Nizek",
+          projectId: c.project?.id ?? null,
+          conversationId: c.id,
+          logoUrl: c.project?.logoUrl ?? null,
+          peerImageUrl: null,
+          peerMemberIds: [],
+          lastMessage: last ? inboxPreview(last.body) : "",
+          lastAuthor: last ? inboxLastAuthor(last, { clientRoom: true }) : "",
+          lastAt: last ? last.createdAt.toISOString() : "",
+          unread: unreadMap.get(`conv-${c.id}`) ?? 0,
+          avatar: generateColor(name),
+          initials: name.charAt(0).toUpperCase(),
+          inactive: c.project ? !getActiveContract(c.project.contracts) : false,
+        };
+      }),
+    );
   }
 
   const [projects, clientConversations, noteCommentConversations, dmConversations] = await Promise.all([
@@ -2011,7 +2321,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
         logoUrl: true,
         contracts: { select: CONTRACT_SELECT },
         messages: {
-          where: { conversationId: null, deletedAt: null },
+          where: { conversationId: null, deletedAt: null, hides: { none: { userId: user.id } } },
           orderBy: { createdAt: "desc" },
           take: 1,
           include: { author: { select: { id: true, name: true, email: true } } },
@@ -2043,7 +2353,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
           select: { id: true },
         },
         messages: {
-          where: { deletedAt: null },
+          where: { deletedAt: null, hides: { none: { userId: user.id } } },
           orderBy: { createdAt: "desc" },
           take: 1,
           include: { author: { select: { id: true, name: true, email: true } } },
@@ -2083,7 +2393,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
           },
         },
         messages: {
-          where: { deletedAt: null },
+          where: { deletedAt: null, hides: { none: { userId: user.id } } },
           orderBy: { createdAt: "desc" },
           take: 1,
           include: { author: { select: { id: true, name: true, email: true } } },
@@ -2106,7 +2416,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
       take: 100,
       include: {
         messages: {
-          where: { deletedAt: null },
+          where: { deletedAt: null, hides: { none: { userId: user.id } } },
           orderBy: { createdAt: "desc" },
           take: 1,
           include: { author: { select: { id: true, name: true, email: true } } },
@@ -2224,6 +2534,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
       avatar: generateColor(name),
       initials: name.charAt(0).toUpperCase(),
       inactive: false,
+      noteComment: Boolean(note),
     };
   });
 
@@ -2234,6 +2545,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
     return {
       id: `conv-${c.id}`,
       kind: "direct" as const,
+      oneToOne: true,
       name: peerName,
       subtitle: "Direct message",
       projectId: null,
@@ -2268,7 +2580,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
   });
 
   // Pinned: stays first no matter how long since the last announcement.
-  return [await buildAnnouncementsThread(unreadMap), ...sorted];
+  return finishInbox(user.id, [await buildAnnouncementsThread(user.id, unreadMap), ...sorted]);
 }
 
 export type InboxChanges = {
@@ -2332,12 +2644,17 @@ export async function getInboxChangesSince(sinceIso: string): Promise<InboxChang
 }
 
 async function buildAnnouncementsThread(
+  userId: string,
   unreadMap: Map<string, number>,
 ): Promise<InboxThread> {
   const [, last] = await Promise.all([
     getOrCreateAnnouncementsConversation(),
     prisma.message.findFirst({
-      where: { conversationId: ANNOUNCEMENTS_CONVERSATION_ID, deletedAt: null },
+      where: {
+        conversationId: ANNOUNCEMENTS_CONVERSATION_ID,
+        deletedAt: null,
+        hides: { none: { userId } },
+      },
       orderBy: { createdAt: "desc" },
       select: {
         body: true,
@@ -2367,6 +2684,36 @@ async function buildAnnouncementsThread(
   };
 }
 
+async function finishInbox(userId: string, threads: InboxThread[]): Promise<InboxThread[]> {
+  const [marked, mentions, prefs] = await Promise.all([
+    applyMarkedUnread(userId, threads),
+    mentionUnreadThreadIds(userId),
+    prisma.threadNotificationPref.findMany({
+      where: { userId },
+      select: { threadKey: true, level: true },
+    }),
+  ]);
+  const levels = new Map<string, ThreadNotificationLevel>();
+  for (const row of prefs) {
+    if (isThreadNotificationLevel(row.level)) levels.set(row.threadKey, row.level);
+  }
+  return marked.map((thread) => ({
+    ...thread,
+    mentionUnread: mentions.has(thread.id),
+    notifications: levels.get(thread.id) ?? "all",
+  }));
+}
+
+async function applyMarkedUnread(userId: string, threads: InboxThread[]): Promise<InboxThread[]> {
+  const marks = await prisma.chatReadCursor.findMany({
+    where: { userId, markedUnread: true },
+    select: { threadId: true },
+  });
+  if (marks.length === 0) return threads;
+  const ids = new Set(marks.map((mark) => mark.threadId));
+  return threads.map((thread) => (ids.has(thread.id) ? { ...thread, markedUnread: true } : thread));
+}
+
 // ─── Direct conversations ─────────────────────────────────────────────────────
 
 export async function getOrCreateDirectConversation(
@@ -2374,13 +2721,17 @@ export async function getOrCreateDirectConversation(
 ): Promise<ActionResult<string>> {
   return safeAction("Open Conversation", async () => {
     const user = await requireUser();
+    if (isClientUser(user)) throw new Error("Permission denied");
     if (otherMemberId === user.id) throw new Error("Cannot message yourself");
 
     const other = await prisma.user.findUnique({
       where: { id: otherMemberId },
-      select: { id: true, blocked: true },
+      select: { id: true, blocked: true, systemRole: true },
     });
     if (!other || other.blocked) throw new Error("User not found");
+    if (isClientUser(other) || (await isClientAccount(other.id))) {
+      throw new Error("Permission denied");
+    }
 
     const existing = await prisma.conversation.findFirst({
       where: {
