@@ -11,6 +11,7 @@ const publicPaths = [
   "/api/health",
   "/api/version",
   "/manifest.json",
+  "/privacy",
 ];
 
 const uploadPath = "/api/upload";
