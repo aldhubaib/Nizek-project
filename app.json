@@ -16,6 +16,7 @@
         "NSPhotoLibraryAddUsageDescription": "NizekOS saves photos and videos from chats to your library.",
         "NSCameraUsageDescription": "NizekOS uses the camera to take photos to send in chats.",
         "NSMicrophoneUsageDescription": "NizekOS uses the microphone to record voice messages.",
+        "ITSAppUsesNonExemptEncryption": false,
         "UIViewControllerBasedStatusBarAppearance": false
       }
     },
