@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "Nizek",
+    "name": "NizekOS",
     "slug": "nizekos",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "scheme": "nizek",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -12,17 +12,17 @@
       "bundleIdentifier": "com.nizek.chat",
       "supportsTablet": false,
       "infoPlist": {
-        "NSPhotoLibraryUsageDescription": "Nizek needs your photos to send pictures in chats.",
-        "NSPhotoLibraryAddUsageDescription": "Nizek saves photos and videos from chats to your library.",
-        "NSCameraUsageDescription": "Nizek uses the camera to take photos to send in chats.",
-        "NSMicrophoneUsageDescription": "Nizek uses the microphone to record voice messages.",
+        "NSPhotoLibraryUsageDescription": "NizekOS needs your photos to send pictures in chats.",
+        "NSPhotoLibraryAddUsageDescription": "NizekOS saves photos and videos from chats to your library.",
+        "NSCameraUsageDescription": "NizekOS uses the camera to take photos to send in chats.",
+        "NSMicrophoneUsageDescription": "NizekOS uses the microphone to record voice messages.",
         "UIViewControllerBasedStatusBarAppearance": false
       }
     },
     "android": {
       "package": "com.nizek.chat",
       "adaptiveIcon": {
-        "backgroundColor": "#0B141A",
+        "backgroundColor": "#FFFFFF",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
@@ -37,16 +37,16 @@
         "expo-splash-screen",
         {
           "image": "./assets/splash-icon.png",
-          "imageWidth": 160,
+          "imageWidth": 280,
           "resizeMode": "contain",
-          "backgroundColor": "#0B141A"
+          "backgroundColor": "#FFFFFF"
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Nizek needs your photos to send pictures in chats.",
-          "cameraPermission": "Nizek uses the camera to take photos to send in chats."
+          "photosPermission": "NizekOS needs your photos to send pictures in chats.",
+          "cameraPermission": "NizekOS uses the camera to take photos to send in chats."
         }
       ],
       "expo-document-picker",
@@ -54,7 +54,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Nizek uses the microphone to record voice messages."
+          "microphonePermission": "NizekOS uses the microphone to record voice messages."
         }
       ],
       [
@@ -71,8 +71,8 @@
       [
         "expo-media-library",
         {
-          "photosPermission": "Nizek needs your photos to send pictures in chats.",
-          "savePhotosPermission": "Nizek saves photos and videos from chats to your library.",
+          "photosPermission": "NizekOS needs your photos to send pictures in chats.",
+          "savePhotosPermission": "NizekOS saves photos and videos from chats to your library.",
           "granularPermissions": ["photo", "video"]
         }
       ]

@@ -1,78 +1,59 @@
-# App Store and Play Store
+# NizekOS store release
 
-Checklist for shipping **Nizek** (`com.nizek.chat`) to the App Store and Play Store. The store app talks to `https://panel.nizek.com`. **Nizek Staging** stays an internal dev app and is not what we submit.
+The store app is **NizekOS** (`com.nizek.chat`, scheme `nizek://`). It talks to `https://panel.nizek.com`. **Nizek Staging** (`com.nizek.chat.staging`) stays the dev app and is not submitted.
 
-Two repos:
+Decisions:
 
-| Repo | Branch the owner should look at | What it is |
-|---|---|---|
-| `Nizek-project` | `staging` | The server. Production deploys only from `main`. |
-| `Nizek-mobile` | `staging` | The phone app. `main` there is the first commit only. |
+- Panel: full `staging` → `main` merge. Approved. That deploy is production.
+- Apple team: Pxlmind (`35S7HUEQGP`).
+- Audience: employees and clients, with or without a @nizek.com email, on their own iPhones and Androids. Hundreds of people. An account still has to exist in the panel.
+- Apple distribution: **Unlisted**. Not searchable. People install from a direct link. The link is not a lock. Sign-in stays Google plus the panel allow-list. Unlisted fits a limited audience of employees, clients, and partners.
+- Android distribution: the **public Play Store**. A private managed-Play app only reaches company-managed phones, so clients on their own Androids would be left out. Play has no unlisted link. The allow-list is what keeps strangers out after they install.
+- Privacy: `https://panel.nizek.com/privacy`, public, no sign-in. The page is in the panel repo. `https://nizek.com` can link to it later.
+- Icon: the 1024 wordmark is the home-screen icon. The 512 is the Play listing icon (`assets/play-store-512.png`), uploaded in Play Console. Android's status-bar notification stays the small "N" bubble so it reads at that size.
 
-Today `staging` on the panel is 34 commits ahead of `main` and is the only place the mobile API exists. `origin/main` has no `src/app/api/mobile`. A store build pointed at production would install and then fail sign-in.
+## 1. Merge the panel to production
 
-That panel diff is the mobile API plus other work already on `staging`: chat behavior the app uses, 11 Prisma migrations, push worker changes, and the `/next` preview. Merging `staging` → `main` deploys all of that to the live panel.
+Open `staging` → `main` on `Nizek-project` and merge it. Railway deploys `main` to `panel.nizek.com` and runs the 11 migrations before traffic switches.
 
-## 1. Land local work on `staging`, then ask the owner
+Leave untracked: `.worktrees/`, `.cursor/skills/verify-nizek/`, `src/lib/dm-access.ts`.
 
-The owner can only review what is on the remote.
+After it is up, sign in on the website and send one chat message.
 
-**Panel (`Nizek-project`).** `staging` matches `origin/staging`. Nothing to push. Leave these untracked; they are not part of the release:
+## 2. Name, icon, privacy page
 
-- `.worktrees/`
-- `.cursor/skills/verify-nizek/`
-- `src/lib/dm-access.ts` and `tests/unit/dm-access.test.ts` (not wired into the app)
+Done locally. Not on the remote until the next push.
 
-**App (`Nizek-mobile`).** Committed history matches `origin/staging`. These five files are still only on this machine. Commit them and push to `staging` before the ask, so the branch matches the app you have been running:
+- Production display name is **NizekOS**, version `1.0.0`. Staging stays **Nizek Staging**. Bundle id and scheme stay as they are.
+- `assets/icon.png` is the 1024 wordmark. `assets/play-store-512.png` is the Play listing icon.
+- `/privacy` is public on the panel. Settings opens `{panel}/privacy`.
 
-- `src/app/(app)/(tabs)/_layout.tsx` — Android tab bar colors and icons
-- `src/features/push/PushProvider.tsx` and `notifications.ts` — permission vs. a real push token
-- `src/features/thread/ChatHeader.tsx` — Android header fade
-- `src/features/thread/Composer.tsx` — Android mentions and paste
+## 3. You: consoles, login, push keys
 
-**You send this to the repo owner** (panel `staging` → `main` is the production deploy):
+- [ ] Apple Developer agreement active on the Pxlmind team. Create the App Store Connect app **NizekOS**, bundle `com.nizek.chat`.
+- [ ] Create the Play app `com.nizek.chat` on the company Play Console and enroll Play App Signing. This listing is the normal Play Store, not a private work app.
+- [ ] One Google account that already exists on **production**, with the password for the review notes.
+- [ ] APNs key and a Firebase service account for `com.nizek.chat` (staging keys do not carry over).
+- [ ] Send the App Store Connect app id and the Play service-account JSON path.
 
-> The phone app cannot ship against `panel.nizek.com` until the mobile server on `staging` is on `main`. `staging` also has panel work and database migrations, not only the mobile routes. Which do you want?
->
-> 1. Merge `staging` → `main` (mobile API, migrations, chat changes, and the `/next` preview).
-> 2. A smaller PR onto `main`: mobile routes, the migrations those routes need, and the push worker, leaving `/next` off production.
+## 4. Store config in the app repo
 
-Do not merge to `main` until he picks one. Store config in the app repo can proceed in parallel. It does not touch production.
+- [ ] iOS encryption exemption in `app.json`.
+- [x] Store version `1.0.0` in `app.json`.
+- [ ] `eas.json` submit profile: Pxlmind team, App Store Connect id, Play service account.
+- [ ] Android photo permissions use the system picker.
+- [x] Privacy link in Settings.
+- [ ] Sentry org, project, and DSN on the production profile.
+- [ ] Listing copy, age rating, data-safety answers, and the review note: NizekOS is for people Nizek has added (employees and clients, any email), request unlisted distribution on Apple, demo Google login, no in-app signup, sign-out is in Settings.
 
-## 2. You: store accounts and a reviewer login
+Sign in with Apple usually has an exception for a business app that only accepts an existing work account. That goes in the review note. In-app account deletion is the same: accounts are created in the panel. If a reviewer still requires either, that is a later slice.
 
-Only you can do these. They block submission even after the code is ready.
+## 5. Build, test, submit
 
-- [ ] Confirm which Apple Developer team will own `com.nizek.chat`. Local staging builds use the Pxlmind team (`35S7HUEQGP`). The public app uses whichever team you name here.
-- [ ] Apple Developer agreement is active. Create the App Store Connect app for `com.nizek.chat`.
-- [ ] Google Play Console app for `com.nizek.chat`, under the company account if you have one. Enroll in Play App Signing. A new personal Play account often must run a closed test (12 testers, 14 days) before production. An organization account usually skips that.
-- [ ] Public privacy-policy URL (HTTPS). The panel or the company site both work. Send me the URL.
-- [ ] One Google account that is already allowed on **production**, plus the password you will paste into App Review and Play review notes. Reviewers cannot use their own Gmail. The allow-list rejects anyone else.
-- [ ] APNs key and a Firebase service-account key for **`com.nizek.chat`**. Staging push credentials do not apply to this bundle id. Upload them with `eas credentials`.
-- [ ] Send me the Apple team id, the App Store Connect app id, and the Play service-account JSON path once they exist.
+- [ ] `eas build --profile production` for iOS and an Android AAB.
+- [ ] Install on your iPhone. Sign in with a production account. Send a message. Background the app and confirm a push.
+- [ ] Same pass on Android.
+- [ ] Submit iOS to TestFlight, then to App Review with the unlisted note. After the binary is in review, submit Apple's unlisted request: https://developer.apple.com/contact/request/unlisted-app/
+- [ ] Submit Android to Play production after an internal test install looks right. Upload `assets/play-store-512.png` as the store icon.
 
-## 3. Me: store config in the app repo
-
-After you say go. This stays on `staging` until you want it committed.
-
-- [ ] Declare the iOS encryption exemption in `app.json` (standard HTTPS).
-- [ ] Set the store version to `1.0.0` in `app.json`. The stores read that file. `package.json` is already `1.0.0`.
-- [ ] Fill `eas.json` `submit.production` with the Apple and Play ids from step 2.
-- [ ] Audit Android photo and video permissions so sending a picture uses the system picker. Broad gallery access is a common Play rejection.
-- [ ] Link the privacy policy from Settings.
-- [ ] Put Sentry org, project, and DSN on the production EAS profile so store crashes are visible.
-- [ ] Draft the listing: description, age rating, data-safety answers, and the review note (company Google accounts only, demo login, no in-app signup, sign-out is in Settings).
-
-Sign in with Apple: a business app that only accepts an existing work Google account usually qualifies for Apple’s exception. That goes in the review note. If Apple still requires it, that is a later slice.
-
-In-app account deletion: people cannot create an account in the app. If a reviewer still requires deletion, that is a later slice.
-
-## 4. After the owner puts the mobile server on production
-
-- [ ] I run `eas build --profile production` for iOS and for Android (AAB, not the staging APK).
-- [ ] You install that iOS build on your iPhone and sign in with a real production account. Send a message. Background the app and confirm a push arrives.
-- [ ] You install the Android build on a device or emulator and do the same. This repo has only been exercised as Nizek Staging on iPhone. Play needs this pass.
-- [ ] I run `eas submit` to TestFlight and to a Play internal track.
-- [ ] You submit for App Review and Play production after those tracks look right.
-
-Do not submit Nizek Staging. That binary talks to the staging database and uses `nizek-staging://`.
+Do not submit Nizek Staging.

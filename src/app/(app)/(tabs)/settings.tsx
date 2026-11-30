@@ -110,6 +110,18 @@ export default function SettingsScreen() {
 
       <View style={styles.group}>
         <Pressable
+          onPress={() => void Linking.openURL(`${API_URL}/privacy`)}
+          accessibilityRole="link"
+          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+        >
+          <Ionicons name="document-text-outline" size={22} color={colors.textSecondary} style={styles.rowIcon} />
+          <Text style={styles.rowLabel}>Privacy policy</Text>
+          <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
+        </Pressable>
+      </View>
+
+      <View style={styles.group}>
+        <Pressable
           onPress={confirmSignOut}
           accessibilityRole="button"
           style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
@@ -120,7 +132,7 @@ export default function SettingsScreen() {
       </View>
 
       <Text style={styles.footer}>
-        Nizek {APP_VERSION}
+        NizekOS {APP_VERSION}
         {"\n"}
         {host}
       </Text>
@@ -152,7 +164,7 @@ function describePush(status: PushStatus): {
         tint: colors.danger,
         icon: "notifications-off-outline",
         actionable: true,
-        hint: "Notifications are blocked for Nizek. Tap to open the phone's settings and allow them.",
+        hint: "Notifications are blocked for NizekOS. Tap to open the phone's settings and allow them.",
       };
     case "unsupported":
       return {
