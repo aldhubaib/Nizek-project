@@ -77,6 +77,10 @@ export function PushProvider({ children }: { children: ReactNode }) {
   const memberId = rt?.memberId ?? "";
   const [status, setStatus] = useState<PushStatus>("undetermined");
   const registeredTokenRef = useRef<string | null>(null);
+  // getExpoPushTokenAsync asks APNs, and APNs answers by emitting the token
+  // listener below. That listener must not start another registration, or each
+  // answer asks again and every ask posts to the server.
+  const registeringRef = useRef(false);
 
   const registerToken = useCallback(async (token: string) => {
     if (registeredTokenRef.current === token) return;
@@ -92,7 +96,9 @@ export function PushProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const sync = useCallback(
-    async (ask: boolean) => {
+    async (ask: boolean, devicePushToken?: Notifications.DevicePushToken) => {
+      if (registeringRef.current) return;
+      registeringRef.current = true;
       try {
         await ensureAndroidChannel();
         let perm = await currentPermission();
@@ -107,7 +113,7 @@ export function PushProvider({ children }: { children: ReactNode }) {
           setStatus("granted");
           return;
         }
-        const token = await fetchExpoToken();
+        const token = await fetchExpoToken(devicePushToken);
         await registerToken(token);
         setStatus("granted");
       } catch (err) {
@@ -118,6 +124,8 @@ export function PushProvider({ children }: { children: ReactNode }) {
         }
         setStatus("error");
         console.warn("[push] registration failed:", err instanceof Error ? err.message : err);
+      } finally {
+        registeringRef.current = false;
       }
     },
     [registerToken],
@@ -142,9 +150,10 @@ export function PushProvider({ children }: { children: ReactNode }) {
   // APNs/FCM can rotate the token underneath us.
   useEffect(() => {
     if (!memberId || !isPushSupportedHere()) return;
-    const sub = Notifications.addPushTokenListener(() => {
+    const sub = Notifications.addPushTokenListener((devicePushToken) => {
+      if (registeringRef.current) return;
       registeredTokenRef.current = null;
-      void sync(false);
+      void sync(false, devicePushToken);
     });
     return () => sub.remove();
   }, [memberId, sync]);

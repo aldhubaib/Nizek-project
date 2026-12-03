@@ -150,10 +150,15 @@ function summarize(s: Notifications.NotificationPermissionsStatus): "granted" | 
   return s.canAskAgain && s.status !== "denied" ? "undetermined" : "denied";
 }
 
-export async function fetchExpoToken(): Promise<string> {
+export async function fetchExpoToken(devicePushToken?: Notifications.DevicePushToken): Promise<string> {
   const id = projectId();
   if (!id) throw new NotConfiguredError();
-  const t = await Notifications.getExpoPushTokenAsync({ projectId: id });
+  // Passing the token we already have skips registerForRemoteNotifications.
+  // Calling that from the token listener makes APNs emit the listener again.
+  const t = await Notifications.getExpoPushTokenAsync({
+    projectId: id,
+    ...(devicePushToken ? { devicePushToken } : {}),
+  });
   return t.data;
 }
 
