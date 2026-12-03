@@ -2,12 +2,18 @@ import { StyleSheet, Text, View } from "react-native";
 import { colors } from "@/theme";
 import { formatUnreadBadge } from "@/lib/format";
 
-/** The green unread pill from WhatsApp's chat list. */
-export function UnreadBadge({ count, muted = false }: { count: number; muted?: boolean }) {
-  if (count <= 0) return null;
+/** The unread pill on a chat row. `dot` is the reminder with no new messages. */
+export function UnreadBadge({
+  count,
+  dot = false,
+}: {
+  count: number;
+  dot?: boolean;
+}) {
+  if (count <= 0 && !dot) return null;
   return (
-    <View style={[styles.badge, muted && styles.muted]}>
-      <Text style={styles.text}>{formatUnreadBadge(count)}</Text>
+    <View style={styles.badge}>
+      {count > 0 ? <Text style={styles.text}>{formatUnreadBadge(count)}</Text> : null}
     </View>
   );
 }
@@ -22,6 +28,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  muted: { backgroundColor: colors.textSecondary },
   text: { color: colors.primaryText, fontSize: 12, fontWeight: "700" },
 });

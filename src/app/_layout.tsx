@@ -3,7 +3,9 @@ import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { KeyboardProvider } from "react-native-keyboard-controller";
 import { colors } from "@/theme";
+import { initSentry, Sentry } from "@/lib/sentry";
 
 export { ErrorBoundary } from "expo-router";
 
@@ -11,11 +13,13 @@ export const unstable_settings = {
   anchor: "(app)",
 };
 
+initSentry();
+
 /**
  * Root: one QueryClient for the whole app and a dark-only Stack. Session
  * gating happens in (app)/_layout.tsx so the sign-in screen stays outside it.
  */
-export default function RootLayout() {
+function RootLayout() {
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -27,6 +31,7 @@ export default function RootLayout() {
 
   return (
     <SafeAreaProvider>
+      <KeyboardProvider preload={false}>
       <QueryClientProvider client={queryClient}>
         <StatusBar style="light" />
         <Stack
@@ -39,6 +44,9 @@ export default function RootLayout() {
           <Stack.Screen name="sign-in" options={{ animation: "fade" }} />
         </Stack>
       </QueryClientProvider>
+      </KeyboardProvider>
     </SafeAreaProvider>
   );
 }
+
+export default Sentry.wrap(RootLayout);

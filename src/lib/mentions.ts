@@ -23,8 +23,16 @@ export function encodeMentions(text: string, picked: Mentionable[]): string {
   return out;
 }
 
-/** "…some text @Al|" → "Al" when the caret sits in a mention being typed. */
-export function mentionQueryAt(text: string, caret: number): { start: number; query: string } | null {
+/**
+ * "…some text @Al|" → "Al" when the caret sits in a mention being typed.
+ * Ignores mentions that were already picked (`@Name `) so the menu closes
+ * immediately once a suggestion is committed.
+ */
+export function mentionQueryAt(
+  text: string,
+  caret: number,
+  picked: readonly Mentionable[] = [],
+): { start: number; query: string } | null {
   const upto = text.slice(0, caret);
   const at = upto.lastIndexOf("@");
   if (at === -1) return null;
@@ -32,6 +40,7 @@ export function mentionQueryAt(text: string, caret: number): { start: number; qu
   const query = upto.slice(at + 1);
   if (/[\n]/.test(query)) return null;
   if (query.length > 30) return null;
+  if (picked.some((m) => query.startsWith(`${m.name} `))) return null;
   return { start: at, query };
 }
 
@@ -41,6 +50,30 @@ export function filterMentionables(list: Mentionable[], query: string, includeAl
   const pool = includeAll ? [all, ...list] : list;
   if (!q) return pool.slice(0, 8);
   return pool.filter((m) => m.name.toLowerCase().includes(q)).slice(0, 8);
+}
+
+/** Match existing display mention names back to mentionables when editing a message. */
+export function resolveExistingMentions(
+  names: readonly string[],
+  mentionables: readonly Mentionable[],
+  includeAll: boolean,
+): Mentionable[] {
+  if (names.length === 0) return [];
+  const byLower = new Map<string, Mentionable>();
+  if (includeAll) byLower.set(ALL_MENTION_NAME.toLowerCase(), { id: ALL_MENTION_ID, name: ALL_MENTION_NAME });
+  for (const m of mentionables) {
+    byLower.set(m.name.toLowerCase(), m);
+  }
+  const seen = new Set<string>();
+  const resolved: Mentionable[] = [];
+  for (const name of names) {
+    const match = byLower.get(name.toLowerCase());
+    if (match && !seen.has(match.id)) {
+      seen.add(match.id);
+      resolved.push(match);
+    }
+  }
+  return resolved;
 }
 
 /**

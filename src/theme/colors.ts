@@ -1,9 +1,7 @@
 /**
- * WhatsApp for iOS — dark appearance. The app is dark-only, so there is a
- * single palette and no theme switching anywhere.
- *
- * Names describe where a colour is used, not what it looks like, so a screen
- * never has to know the hex values.
+ * Dark-only. The layout follows WhatsApp for iOS, and the brand ramp is blue:
+ * deep bubbles, iOS blue for controls, a lighter blue for unread and emphasis.
+ * Names describe where a colour is used, not what it looks like.
  */
 export const colors = {
   // Screens and surfaces
@@ -14,13 +12,13 @@ export const colors = {
   headerBg: "#000000", // nav bar on the chat screen — same black as the chat list
   tabBarBg: "#161616",
 
-  // Conversation. Same iOS system greys as the chat list, so opening a chat
-  // never shifts the tone of the app (no blue-tinted Android palette here).
+  // Conversation. Same iOS system greys as the chat list. Outgoing bubbles are
+  // the deep end of the blue ramp, dark enough for light text.
   chatWallpaper: "#000000",
   bubbleIn: "#2C2C2E",
-  bubbleOut: "#005C4B",
+  bubbleOut: "#0C3D73",
   bubbleInPressed: "#3A3A3C",
-  bubbleOutPressed: "#0A6B58",
+  bubbleOutPressed: "#14508F",
   bubbleMeta: "rgba(233, 237, 239, 0.62)", // time + ticks inside bubbles
   dateChipBg: "#1C1C1E",
   dateChipText: "#8696A0",
@@ -33,19 +31,19 @@ export const colors = {
   reactionChipBorder: "#3A3A3C",
   systemCardBg: "#1C1C1E",
 
-  // Brand / interaction
-  primary: "#00A884", // ticks on badges, active tab, buttons
-  primaryStrong: "#25D366", // compose button, unread time
-  primaryText: "#111B21", // text on primary
+  // Brand / interaction. primary is the control blue. primaryStrong is the
+  // lighter step for small text on black and for the loudest fills.
+  primary: "#0A84FF",
+  primaryStrong: "#64B4FF",
+  primaryText: "#061018", // text on primary fills
   link: "#53BDEB",
   tickRead: "#53BDEB",
   mention: "#53BDEB",
   danger: "#FF453A",
   warning: "#FFD60A",
 
-  // System-card accents. The same hues the panel's activity themes use
-  // (`--orange`, `--sky`, `--violet`, `--success`, cyan), as iOS dark colours.
-  success: "#30D158",
+  // System-card accents. Positive states use the blue ramp, not green.
+  success: "#4DA3FF",
   orange: "#FF9F0A",
   sky: "#64D2FF",
   violet: "#BF8CFF",
@@ -74,7 +72,7 @@ const MEMBER_PALETTE = [
   "#53BDEB",
   "#F5A623",
   "#E542A3",
-  "#7BC862",
+  "#6B93FF",
   "#F3B33D",
   "#B388FF",
   "#FF8A65",

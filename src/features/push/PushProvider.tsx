@@ -16,7 +16,7 @@ import { api } from "@/lib/api";
 import { onBeforeSignOut } from "@/lib/auth-client";
 import { APP_VERSION } from "@/lib/config";
 import type { InboxThread, UserEvent } from "@/lib/types";
-import { INBOX_QUERY_KEY } from "@/features/inbox/useInbox";
+import { INBOX_QUERY_KEY, unreadChatCount } from "@/features/inbox/useInbox";
 import { getActiveThread } from "@/features/thread/active-thread";
 import { useChannel, useRealtime, userChannel } from "@/realtime/centrifugo";
 import { getDeviceId } from "./device-id";
@@ -75,10 +75,12 @@ export function usePush(): PushContextValue {
 export function PushProvider({ children }: { children: ReactNode }) {
   const rt = useRealtime();
   const memberId = rt?.memberId ?? "";
-  const [status, setStatus] = useState<PushStatus>(() =>
-    isPushSupportedHere() ? "undetermined" : "unsupported",
-  );
+  const [status, setStatus] = useState<PushStatus>("undetermined");
   const registeredTokenRef = useRef<string | null>(null);
+  // getExpoPushTokenAsync asks APNs, and APNs answers by emitting the token
+  // listener below. That listener must not start another registration, or each
+  // answer asks again and every ask posts to the server.
+  const registeringRef = useRef(false);
 
   const registerToken = useCallback(async (token: string) => {
     if (registeredTokenRef.current === token) return;
@@ -94,9 +96,9 @@ export function PushProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const sync = useCallback(
-    async (ask: boolean) => {
-      // Simulators never get a token; the initial status already says so.
-      if (!isPushSupportedHere()) return;
+    async (ask: boolean, devicePushToken?: Notifications.DevicePushToken) => {
+      if (registeringRef.current) return;
+      registeringRef.current = true;
       try {
         await ensureAndroidChannel();
         let perm = await currentPermission();
@@ -105,7 +107,13 @@ export function PushProvider({ children }: { children: ReactNode }) {
           setStatus(perm);
           return;
         }
-        const token = await fetchExpoToken();
+        // The OS dialog is separate from a deliverable token. Emulators and
+        // simulators can allow notifications, then stop here.
+        if (!isPushSupportedHere()) {
+          setStatus("granted");
+          return;
+        }
+        const token = await fetchExpoToken(devicePushToken);
         await registerToken(token);
         setStatus("granted");
       } catch (err) {
@@ -116,6 +124,8 @@ export function PushProvider({ children }: { children: ReactNode }) {
         }
         setStatus("error");
         console.warn("[push] registration failed:", err instanceof Error ? err.message : err);
+      } finally {
+        registeringRef.current = false;
       }
     },
     [registerToken],
@@ -140,9 +150,10 @@ export function PushProvider({ children }: { children: ReactNode }) {
   // APNs/FCM can rotate the token underneath us.
   useEffect(() => {
     if (!memberId || !isPushSupportedHere()) return;
-    const sub = Notifications.addPushTokenListener(() => {
+    const sub = Notifications.addPushTokenListener((devicePushToken) => {
+      if (registeringRef.current) return;
       registeredTokenRef.current = null;
-      void sync(false);
+      void sync(false, devicePushToken);
     });
     return () => sub.remove();
   }, [memberId, sync]);
@@ -208,8 +219,9 @@ function useNotificationTaps() {
 }
 
 /**
- * - App-icon badge = unread total of the Chats tab (the server sends the same
- *   number with each push; this keeps it right while the app is open).
+ * - App-icon badge = unread chats (note-comment threads excluded), same number
+ *   as the Chats tab and as Expo push badges from the worker. A chat with
+ *   several new messages counts once. This keeps it right while the app is open.
  * - Banners for chats that are now read (here or on another device) go away.
  */
 function useBadgeAndDismissal(memberId: string) {
@@ -222,7 +234,7 @@ function useBadgeAndDismissal(memberId: string) {
 
   useEffect(() => {
     if (!threads) return;
-    const total = threads.reduce((sum, t) => sum + (t.unread ?? 0), 0);
+    const total = unreadChatCount(threads);
     void setBadge(total);
     const read = threads.filter((t) => (t.unread ?? 0) === 0).map((t) => t.id);
     void dismissThreadNotifications(read);
@@ -252,7 +264,7 @@ function useBadgeAndDismissal(memberId: string) {
       // the cache now, and again when the inbox refetch lands.
       forgetBadge();
       const cached = queryClient.getQueryData<InboxThread[]>(INBOX_QUERY_KEY);
-      if (cached) void setBadge(cached.reduce((s, t) => s + (t.unread ?? 0), 0));
+      if (cached) void setBadge(unreadChatCount(cached));
     });
     return () => sub.remove();
   }, [queryClient]);

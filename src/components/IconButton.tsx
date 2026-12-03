@@ -11,7 +11,7 @@ type Props = {
   disabled?: boolean;
   label: string;
   style?: StyleProp<ViewStyle>;
-  /** Filled round button (the green send button). */
+  /** Filled round button (the send button). */
   filled?: boolean;
 };
 

@@ -1,6 +1,6 @@
 import type { Message } from "@/lib/types";
 import type { PeerReads, ReceiptState } from "@/lib/read-receipts";
-import { receiptFor, readersOf, seenByLabel, seenByMessageId } from "@/lib/read-receipts";
+import { receiptFor } from "@/lib/read-receipts";
 import { formatDayChip, sameDay } from "@/lib/format";
 import { isCardMessage } from "./cards";
 import type { OutboxItem } from "./useThread";
@@ -9,38 +9,41 @@ export type ListItem =
   | {
       type: "message";
       key: string;
+      /** Stable FlatList key (stays on the outbox localId when a send settles). */
+      rowKey: string;
       message: Message;
       outgoing: boolean;
       showAuthor: boolean;
       tail: boolean;
       receipt: ReceiptState | null;
-      seenBy: string | null;
     }
   | { type: "card"; key: string; message: Message }
   | { type: "pending"; key: string; item: OutboxItem; tail: boolean }
   | { type: "day"; key: string; label: string }
   | { type: "unread"; key: string; count: number };
 
-const RUN_GAP_MS = 5 * 60 * 1000;
-
 /**
  * Chronological messages + the outbox → rows for an inverted list (newest
- * first). Day chips, the "N unread messages" marker, author names on the first
- * bubble of a run, and receipts are all decided here so bubbles stay dumb.
+ * first). Day chips, the "N unread messages" marker, the sender name on the
+ * first bubble of a run, and the tail on the last bubble of that run are all
+ * decided here so bubbles stay dumb.
+ *
+ * A run is consecutive messages from the same person on the same day. WhatsApp
+ * does not split a run because a few minutes passed.
  */
 export function buildItems(input: {
   messages: Message[];
   outbox: OutboxItem[];
+  rowKeys?: Record<string, string>;
   memberId: string;
   isGroup: boolean;
   peerReads: PeerReads;
+  peerDeliveries: PeerReads;
   peerCount: number;
-  memberNames: Record<string, string>;
   unreadMarker: { firstId: string; count: number } | null;
 }): ListItem[] {
-  const { messages, outbox, memberId, isGroup, peerReads, peerCount, memberNames, unreadMarker } = input;
+  const { messages, outbox, rowKeys, memberId, isGroup, peerReads, peerDeliveries, peerCount, unreadMarker } = input;
   const rows: ListItem[] = [];
-  const seenById = isGroup ? seenByMessageId(messages, peerReads, memberId) : null;
 
   let prev: Message | null = null;
   for (const m of messages) {
@@ -65,25 +68,21 @@ export function buildItems(input: {
       isCardMessage(prev) ||
       prev.authorId !== m.authorId ||
       !sameDay(prev.createdAt, m.createdAt) ||
-      new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() > RUN_GAP_MS ||
       (unreadMarker ? m.id === unreadMarker.firstId : false);
+    // This bubble is the end of the run until the next one continues it.
+    if (!newRun) clearTail(rows);
 
-    let receipt: ReceiptState | null = null;
-    let seenBy: string | null = null;
-    if (outgoing) {
-      receipt = receiptFor(peerReads, m.createdAt, peerCount);
-      if (seenById === m.id) seenBy = seenByLabel(readersOf(peerReads, m.createdAt), memberNames);
-    }
+    const receipt = outgoing ? receiptFor(peerReads, peerDeliveries, m.createdAt, peerCount) : null;
 
     rows.push({
       type: "message",
       key: m.id,
+      rowKey: rowKeys?.[m.id] ?? m.id,
       message: m,
       outgoing,
       showAuthor: isGroup && !outgoing && newRun,
-      tail: newRun,
+      tail: true,
       receipt,
-      seenBy,
     });
     prev = m;
   }
@@ -94,12 +93,28 @@ export function buildItems(input: {
     if (!last || !sameDay(last.createdAt, first.createdAt)) {
       rows.push({ type: "day", key: `day-outbox`, label: formatDayChip(first.createdAt) });
     }
+    const continues =
+      !!last &&
+      !isCardMessage(last) &&
+      last.authorId === memberId &&
+      sameDay(last.createdAt, first.createdAt);
+    if (continues) clearTail(rows);
     outbox.forEach((o, i) => {
-      const tail = i === 0 ? !last || last.authorId !== memberId || isCardMessage(last) : false;
-      rows.push({ type: "pending", key: o.localId, item: o, tail });
+      rows.push({ type: "pending", key: o.localId, item: o, tail: i === outbox.length - 1 });
     });
   }
 
   rows.reverse();
   return rows;
+}
+
+/** The previous bubble is no longer the end of its run. */
+function clearTail(rows: ListItem[]) {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.type === "message" || row.type === "pending") {
+      row.tail = false;
+      return;
+    }
+  }
 }

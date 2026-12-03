@@ -1,9 +1,8 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   FlatList,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   StyleSheet,
@@ -12,12 +11,16 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from "react-native";
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import { GlassView } from "expo-glass-effect";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useQueryClient } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, radius, space, type } from "@/theme";
+import { formatDayChip } from "@/lib/format";
 import type { Attachment, InboxThread, Message } from "@/lib/types";
 import { INBOX_QUERY_KEY, useInboxUnreadTotal } from "@/features/inbox/useInbox";
 import { useThread, localAttachment } from "@/features/thread/useThread";
@@ -26,21 +29,83 @@ import { MessageBubble, previewOf } from "@/features/thread/MessageBubble";
 import { SwipeToReply } from "@/features/thread/SwipeToReply";
 import { SystemCard, cardFor, isCardMessage } from "@/features/thread/SystemCard";
 import { Composer, type ComposerMode } from "@/features/thread/Composer";
-import { ChatHeader } from "@/features/thread/ChatHeader";
-import { MessageActions, type ActionTarget, type MessageAction } from "@/features/thread/MessageActions";
-import { ImageViewer, VideoViewer } from "@/features/thread/Attachments";
+import { KeyboardDock } from "@/features/thread/KeyboardDock";
+import { ChatHeader, DockShade, HEADER_ROW } from "@/features/thread/ChatHeader";
+import { MatchBar, useChatSearch } from "@/features/thread/ThreadSearch";
+import { MessageActions, type DeleteScope, type MessageAction } from "@/features/thread/MessageActions";
+import { ReactionSheet } from "@/features/thread/ReactionSheet";
+import { MessageInfoModal } from "@/features/thread/MessageInfoModal";
+import type { HeldMessage } from "@/features/thread/held-message";
+import { MediaViewer, type MediaOpen } from "@/features/thread/MediaViewer";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
-import { useIsClient } from "@/features/session/me";
+import { Sheet, SheetItem, SheetSeparator } from "@/components/Sheet";
+import { liquidGlass } from "@/components/liquid-glass";
+import { useIsClient, useMe } from "@/features/session/me";
+import { formatCardShareText, shareAttachment, shareText } from "@/features/share/export";
+import { useStagedShareDraft } from "@/features/share/draft-handoff";
+import { isVideoAttachment } from "@/features/thread/cards";
+import { forwardPayloadOf } from "@/features/thread/forward-payload";
+import { stageForwardPayload } from "@/features/thread/forward-handoff";
+import { isVoiceAttachment, unplayableHere } from "@/features/voice/VoiceMessage";
+import { useVoiceActions, type QueueItem } from "@/features/voice/playback";
+import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
+
+/** Height of the floating capsule, so the last message and the jump button clear it. */
+const COMPOSER_PILL = 48;
+/** How long the scrolling date stays up after the finger stops. */
+const DATE_IDLE_MS = 1000;
+const VIEWABILITY = { itemVisiblePercentThreshold: 30 };
+const NOOP = () => {};
+const rowKeyOf = (it: ListItem) => (it.type === "message" ? it.rowKey : it.key);
+
+function dayLabel(item: ListItem): string {
+  if (item.type === "day") return item.label;
+  if (item.type === "message" || item.type === "card") return formatDayChip(item.message.createdAt);
+  if (item.type === "pending") return formatDayChip(item.item.createdAt);
+  return "";
+}
 
 export default function ChatScreen() {
-  const { threadId } = useLocalSearchParams<{ threadId: string }>();
+  const { threadId, messageId: messageParam } = useLocalSearchParams<{
+    threadId: string;
+    messageId?: string;
+  }>();
+  const messageId = Array.isArray(messageParam) ? messageParam[0] : messageParam;
+  const insets = useSafeAreaInsets();
+  // The list is translated by the same amount as the composer, so its bottom
+  // edge stays on the composer and never sits under the keyboard.
+  const [composerHeight, setComposerHeight] = useState(COMPOSER_PILL);
+  const onComposerHeight = useCallback((h: number) => {
+    const next = Math.max(COMPOSER_PILL, Math.round(h));
+    setComposerHeight((prev) => (prev === next ? prev : next));
+  }, []);
   const router = useRouter();
   const queryClient = useQueryClient();
   const inboxUnread = useInboxUnreadTotal();
   const isClient = useIsClient();
-  const t = useThread(threadId);
+  const me = useMe();
+  const t = useThread(threadId, messageId);
+  const [reactionMessage, setReactionMessage] = useState<Message | null>(null);
+  const incomingDraft = useStagedShareDraft(threadId);
+
+  // Keep list renderItem free of `t` / typing so a typing tick only paints the header.
+  const byIdRef = useRef(t.byId);
+  const reactRef = useRef(t.react);
+  const discardRef = useRef(t.discard);
+  const retryRef = useRef(t.retry);
+  useLayoutEffect(() => {
+    byIdRef.current = t.byId;
+    reactRef.current = t.react;
+    discardRef.current = t.discard;
+    retryRef.current = t.retry;
+  }, [t.byId, t.react, t.discard, t.retry]);
+  const memberId = t.memberId;
 
   const listRef = useRef<FlatList<ListItem>>(null);
+  // At the latest message. A send snaps there; it does not glide.
+  const stickRef = useRef(!messageId);
+  const forceSnap = useRef(false);
+  const scrolledTo = useRef<string | null>(null);
   // Composer context (reply / edit) is per thread; a different thread starts clean.
   const [modeState, setModeState] = useState<{ threadId: string; mode: ComposerMode }>({
     threadId,
@@ -48,11 +113,33 @@ export default function ChatScreen() {
   });
   const mode: ComposerMode = modeState.threadId === threadId ? modeState.mode : { kind: "new", replyTo: null };
   const setMode = useCallback((m: ComposerMode) => setModeState({ threadId, mode: m }), [threadId]);
-  const [actionTarget, setActionTarget] = useState<ActionTarget | null>(null);
-  const [viewerImage, setViewerImage] = useState<Attachment | null>(null);
-  const [viewerVideo, setViewerVideo] = useState<Attachment | null>(null);
+  const [actionTarget, setActionTarget] = useState<HeldMessage | null>(null);
+  const [infoMessageId, setInfoMessageId] = useState<string | null>(null);
+  const [sharePicker, setSharePicker] = useState<{ text: string; attachments: Attachment[] } | null>(null);
+  const [openedAt, setOpenedAt] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<MediaOpen | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const seekId = useRef<string | null>(null);
+  const seekQuiet = useRef(false);
+  const [seekTick, setSeekTick] = useState(0);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const [scrollDate, setScrollDate] = useState("");
+  const [dateOn, setDateOn] = useState(false);
+  const dateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragging = useRef(false);
+  const showJump = !searchOpen && (awayFromBottom || t.newBelow > 0 || t.anchored);
+  const jumpOpacity = useSharedValue(showJump ? 1 : 0);
+  useEffect(() => {
+    jumpOpacity.value = withTiming(showJump ? 1 : 0, { duration: 180 });
+  }, [showJump, jumpOpacity]);
+  const jumpFade = useAnimatedStyle(() => ({ opacity: jumpOpacity.value }));
+  const dateOpacity = useSharedValue(0);
+  useEffect(() => {
+    dateOpacity.value = withTiming(dateOn && scrollDate ? 1 : 0, { duration: 200 });
+  }, [dateOn, scrollDate, dateOpacity]);
+  const dateFade = useAnimatedStyle(() => ({ opacity: dateOpacity.value }));
 
   // Title straight from the chat list so the header never flashes empty.
   const inboxRow = queryClient.getQueryData<InboxThread[]>(INBOX_QUERY_KEY)?.find((x) => x.id === threadId);
@@ -64,15 +151,39 @@ export default function ChatScreen() {
       buildItems({
         messages: t.messages,
         outbox: t.outbox,
+        rowKeys: t.rowKeys,
         memberId: t.memberId,
         isGroup,
         peerReads: t.peerReads,
+        peerDeliveries: t.peerDeliveries,
         peerCount: t.meta?.peerMemberIds.length ?? 0,
-        memberNames: t.meta?.memberNames ?? {},
         unreadMarker: t.unreadMarker,
       }),
-    [t.messages, t.outbox, t.memberId, isGroup, t.peerReads, t.meta, t.unreadMarker],
+    [t.messages, t.outbox, t.rowKeys, t.memberId, isGroup, t.peerReads, t.peerDeliveries, t.meta, t.unreadMarker],
   );
+
+  // Voice notes in chat order, so a finished note rolls into the next one (Telegram).
+  const voice = useVoiceActions();
+  const voiceBarInset = useVoiceBarInset(threadId);
+  const voiceQueueRef = useRef<QueueItem[]>([]);
+  useEffect(() => {
+    voiceQueueRef.current = t.messages.flatMap((m) =>
+      m.attachments
+        .filter((a) => isVoiceAttachment(a) && !unplayableHere(a))
+        .map((a) => ({
+          url: a.url,
+          durationMs: a.durationMs ?? null,
+          meta: {
+            threadId,
+            threadTitle: title,
+            isGroup,
+            messageId: m.id,
+            senderName: m.authorId === t.memberId ? "You" : m.authorName,
+          },
+        })),
+    );
+  }, [t.messages, t.memberId, threadId, title, isGroup]);
+  useEffect(() => voice?.registerQueue({ items: () => voiceQueueRef.current }), [voice]);
 
   const typingNames = useMemo(
     () => t.typing.map((id) => t.meta?.memberNames[id] ?? "Someone"),
@@ -84,40 +195,238 @@ export default function ChatScreen() {
   // Inside a task's own chat the "Task · T-001" chip would only repeat the header.
   const showTaskRef = !t.meta?.target.taskId;
 
+  // Unread @mentions, oldest first. Ones already scrolled past stay gone for this visit.
+  const [mentionVisit, setMentionVisit] = useState(() => ({
+    threadId,
+    openedAt: new Date().toISOString(),
+    dismissed: [] as string[],
+  }));
+  if (mentionVisit.threadId !== threadId) {
+    setMentionVisit({ threadId, openedAt: new Date().toISOString(), dismissed: [] });
+  }
+  const mentionQueue = useMemo(() => {
+    const dismissed = new Set(mentionVisit.dismissed);
+    const fromServer = (t.mentionIds ?? []).filter((id) => !dismissed.has(id));
+    const have = new Set(fromServer);
+    const mine = me.user.name.trim().toLowerCase();
+    const live: string[] = [];
+    for (const m of t.messages) {
+      if (have.has(m.id) || dismissed.has(m.id)) continue;
+      if (m.authorId === t.memberId || m.createdAt <= mentionVisit.openedAt) continue;
+      const tagsMe = m.mentions.some((name) => {
+        const value = name.trim().toLowerCase();
+        return value === "all" || (mine.length > 0 && value === mine);
+      });
+      if (tagsMe) live.push(m.id);
+    }
+    return [...fromServer, ...live];
+  }, [mentionVisit, t.mentionIds, t.messages, t.memberId, me.user.name]);
+  const mentionQueueRef = useRef(mentionQueue);
+  useEffect(() => {
+    mentionQueueRef.current = mentionQueue;
+  }, [mentionQueue]);
+
   // ── Scrolling ──────────────────────────────────────────────────────────────
+  const revealDate = useCallback(() => {
+    setDateOn(true);
+    if (dateTimer.current) clearTimeout(dateTimer.current);
+    dateTimer.current = setTimeout(() => setDateOn(false), DATE_IDLE_MS);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (dateTimer.current) clearTimeout(dateTimer.current);
+    },
+    [],
+  );
+
+  const onViewableItemsChanged = useCallback(
+    ({ viewableItems }: { viewableItems: { index?: number | null; item?: ListItem | null }[] }) => {
+      const ranked = viewableItems.filter((token) => token.index != null && token.item);
+      ranked.sort((a, b) => (b.index ?? 0) - (a.index ?? 0));
+      for (const token of ranked) {
+        if (!token.item) continue;
+        const label = dayLabel(token.item);
+        if (!label) continue;
+        setScrollDate((prev) => (prev === label ? prev : label));
+        break;
+      }
+      const visible = new Set<string>();
+      for (const token of viewableItems) {
+        const item = token.item;
+        if (item && (item.type === "message" || item.type === "card")) visible.add(item.key);
+      }
+      if (visible.size === 0) return;
+      setMentionVisit((prev) => {
+        const dismissed = new Set(prev.dismissed);
+        let changed = false;
+        for (const id of mentionQueueRef.current) {
+          if (!visible.has(id) || dismissed.has(id)) continue;
+          dismissed.add(id);
+          changed = true;
+        }
+        return changed ? { ...prev, dismissed: [...dismissed] } : prev;
+      });
+    },
+    [],
+  );
+
   const onScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const y = e.nativeEvent.contentOffset.y;
+      stickRef.current = y < 48;
       const away = y > 240;
       setAwayFromBottom((prev) => (prev === away ? prev : away));
       if (!away && t.newBelow > 0) t.clearNewBelow();
+      if (dragging.current) revealDate();
     },
-    [t],
+    [t, revealDate],
   );
+
+  const onScrollBeginDrag = useCallback(() => {
+    dragging.current = true;
+    revealDate();
+  }, [revealDate]);
+
+  const onScrollEndDrag = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (Math.abs(e.nativeEvent.velocity?.y ?? 0) < 0.1) dragging.current = false;
+  }, []);
+
+  const onMomentumScrollBegin = useCallback(() => {
+    dragging.current = true;
+  }, []);
+
+  const onMomentumScrollEnd = useCallback(() => {
+    dragging.current = false;
+  }, []);
+
+  const newestKey = items[0] ? rowKeyOf(items[0]) : "";
+  useLayoutEffect(() => {
+    const should = forceSnap.current || stickRef.current;
+    forceSnap.current = false;
+    if (!should || !newestKey) return;
+    const snap = () => listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    snap();
+    const frame = requestAnimationFrame(snap);
+    return () => cancelAnimationFrame(frame);
+  }, [newestKey]);
 
   const scrollToBottom = useCallback(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
     t.clearNewBelow();
   }, [t]);
 
+  useEffect(() => {
+    if (!messageId || t.loading || scrolledTo.current === messageId) return;
+    const index = items.findIndex((it) => it.key === messageId);
+    if (index < 0) return;
+    scrolledTo.current = messageId;
+    const timer = setTimeout(() => {
+      listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
+      setHighlightId(messageId);
+    }, 60);
+    const clear = setTimeout(() => setHighlightId((cur) => (cur === messageId ? null : cur)), 1700);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(clear);
+    };
+  }, [messageId, t.loading, items]);
+
+  useEffect(() => {
+    const id = seekId.current;
+    if (!id) return;
+    const index = items.findIndex((it) => it.key === id);
+    if (index < 0) return;
+    seekId.current = null;
+    const quiet = seekQuiet.current;
+    seekQuiet.current = false;
+    const timer = setTimeout(() => {
+      listRef.current?.scrollToIndex({ index, animated: true, viewPosition: quiet ? 0.65 : 0.5 });
+      if (!quiet) setHighlightId(id);
+    }, 80);
+    const clear = setTimeout(() => {
+      if (!quiet) setHighlightId((cur) => (cur === id ? null : cur));
+    }, 1700);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(clear);
+    };
+  }, [seekTick, items]);
+
+  const focusMatch = useCallback(
+    (id: string) => {
+      const index = items.findIndex((it) => it.key === id);
+      if (index >= 0) {
+        listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.65 });
+        return;
+      }
+      seekQuiet.current = true;
+      seekId.current = id;
+      setSeekTick((n) => n + 1);
+      t.openAround(id);
+    },
+    [items, t],
+  );
+  const search = useChatSearch(threadId, searchOpen, focusMatch);
+  const searchQuery = searchOpen ? search.query.trim() : "";
+
   const jumpToMessage = useCallback(
     (id: string) => {
       const index = items.findIndex((it) => it.key === id);
       if (index === -1) {
-        Alert.alert("Message not loaded", "Scroll up to load older messages and try again.");
+        seekQuiet.current = false;
+        seekId.current = id;
+        setSeekTick((n) => n + 1);
+        t.openAround(id);
         return;
       }
       listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
       setHighlightId(id);
       setTimeout(() => setHighlightId((cur) => (cur === id ? null : cur)), 1600);
     },
-    [items],
+    [items, t],
   );
 
+  const jumpToMention = useCallback(() => {
+    const id = mentionQueue[0];
+    if (!id) return;
+    setMentionVisit((prev) =>
+      prev.dismissed.includes(id) ? prev : { ...prev, dismissed: [...prev.dismissed, id] },
+    );
+    jumpToMessage(id);
+  }, [mentionQueue, jumpToMessage]);
+
   // ── Message actions ────────────────────────────────────────────────────────
-  const openActions = useCallback((m: Message) => {
+  const openActions = useCallback((held: HeldMessage) => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    setActionTarget({ message: m, openedAt: Date.now() });
+    setOpenedAt(Date.now());
+    setActionTarget(held);
+  }, []);
+
+  const showCopied = useCallback((text: string) => {
+    setToast(text);
+    setTimeout(() => setToast((cur) => (cur === text ? null : cur)), 1600);
+  }, []);
+
+  const exportAttachment = useCallback(
+    (attachment: Attachment) => {
+      setToast("Preparing share…");
+      void shareAttachment(attachment)
+        .then(
+          () => setToast((cur) => (cur === "Preparing share…" ? null : cur)),
+          (e: unknown) => {
+            setToast((cur) => (cur === "Preparing share…" ? null : cur));
+            Alert.alert("Couldn't share", e instanceof Error ? e.message : "Please try again.");
+          },
+        );
+    },
+    [],
+  );
+
+  const exportText = useCallback((text: string) => {
+    void shareText(text).catch((e: unknown) => {
+      Alert.alert("Couldn't share", e instanceof Error ? e.message : "Please try again.");
+    });
   }, []);
 
   /** Swipe-to-reply and the "Reply" action both land here. */
@@ -128,6 +437,18 @@ export default function ChatScreen() {
     [setMode],
   );
 
+  /**
+   * On iOS, presenting a native share sheet or another <Modal> on the same tick
+   * that a React Native <Modal> starts dismissing is silently dropped by UIKit.
+   */
+  const afterModalDismiss = useCallback((fn: () => void) => {
+    if (Platform.OS === "ios") {
+      setTimeout(fn, 350);
+    } else {
+      fn();
+    }
+  }, []);
+
   const runAction = useCallback(
     (action: MessageAction) => {
       const m = actionTarget?.message;
@@ -137,32 +458,60 @@ export default function ChatScreen() {
         case "reply":
           setMode({ kind: "new", replyTo: m });
           break;
-        case "copy":
-          // Cards copy their readable summary, not the encoded payload.
-          void Clipboard.setStringAsync(isCardMessage(m) ? previewOf(m) : m.body);
+        case "copy": {
+          const text = isCardMessage(m) ? previewOf(m) : m.body;
+          void Clipboard.setStringAsync(text).then(
+            (ok) => showCopied(ok ? "Copied" : "Couldn't copy"),
+            () => showCopied("Couldn't copy"),
+          );
           break;
+        }
+        case "share": {
+          const card = isCardMessage(m) ? cardFor(m, { memberId: t.memberId, isClient }) : null;
+          const text = card ? formatCardShareText(m, card) : m.body.trim();
+          const attachments = m.attachments;
+          if (attachments.length === 0) {
+            if (text) afterModalDismiss(() => exportText(text));
+          } else if (attachments.length === 1 && !text) {
+            afterModalDismiss(() => exportAttachment(attachments[0]));
+          } else {
+            afterModalDismiss(() => setSharePicker({ text, attachments }));
+          }
+          break;
+        }
+        case "forward": {
+          const payload = forwardPayloadOf(m);
+          if (!payload) break;
+          afterModalDismiss(() => {
+            stageForwardPayload(payload);
+            router.push("/forward");
+          });
+          break;
+        }
         case "star":
           void t.toggleImportant(m.id);
+          break;
+        case "info":
+          setInfoMessageId(m.id);
           break;
         case "edit":
           setMode({ kind: "edit", message: m });
           break;
-        case "delete":
-          Alert.alert("Delete message?", "This removes it for everyone in the chat.", [
-            { text: "Cancel", style: "cancel" },
-            {
-              text: "Delete",
-              style: "destructive",
-              onPress: () =>
-                void t.remove(m.id).catch((e: unknown) => {
-                  Alert.alert("Couldn't delete", e instanceof Error ? e.message : "Please try again.");
-                }),
-            },
-          ]);
-          break;
       }
     },
-    [actionTarget, t, setMode],
+    [actionTarget, t, isClient, setMode, showCopied, exportText, exportAttachment, afterModalDismiss, router],
+  );
+
+  const deleteHeld = useCallback(
+    (scope: DeleteScope) => {
+      const m = actionTarget?.message;
+      setActionTarget(null);
+      if (!m) return;
+      void t.remove(m.id, scope).catch((e: unknown) => {
+        Alert.alert("Couldn't delete", e instanceof Error ? e.message : "Please try again.");
+      });
+    },
+    [actionTarget, t],
   );
 
   const reactFromSheet = useCallback(
@@ -174,17 +523,18 @@ export default function ChatScreen() {
     [actionTarget, t],
   );
 
-  const onPendingPress = useCallback(
-    (localId: string, failed: boolean, error?: string) => {
-      if (!failed) return;
-      Alert.alert("Not sent", error ?? "Couldn't send this message.", [
-        { text: "Delete", style: "destructive", onPress: () => t.discard(localId) },
-        { text: "Try again", onPress: () => t.retry(localId) },
-        { text: "Cancel", style: "cancel" },
-      ]);
-    },
-    [t],
-  );
+  const onPendingPress = useCallback((localId: string, failed: boolean, error?: string) => {
+    if (!failed) return;
+    Alert.alert("Not sent", error ?? "Couldn't send this message.", [
+      { text: "Delete", style: "destructive", onPress: () => discardRef.current(localId) },
+      { text: "Try again", onPress: () => retryRef.current(localId) },
+      { text: "Cancel", style: "cancel" },
+    ]);
+  }, []);
+
+  const onPressReaction = useCallback((mm: Message) => {
+    setReactionMessage(mm);
+  }, []);
 
   const goBack = useCallback(() => {
     if (router.canGoBack()) router.back();
@@ -192,13 +542,14 @@ export default function ChatScreen() {
   }, [router]);
 
   // ── Rendering ──────────────────────────────────────────────────────────────
+  // Deps intentionally omit `t` and typing — those change every typing tick.
   const renderItem = useCallback(
     ({ item }: { item: ListItem }) => {
       switch (item.type) {
         case "day":
           return (
             <View style={styles.chipRow}>
-              <View style={styles.chip}>
+              <View style={styles.dateBadge}>
                 <Text style={styles.chipText}>{item.label}</Text>
               </View>
             </View>
@@ -213,27 +564,28 @@ export default function ChatScreen() {
           );
         case "card": {
           const m = item.message;
-          const card = cardFor(m, { memberId: t.memberId, isClient });
+          const card = cardFor(m, { memberId, isClient });
           if (!card) {
             // A kind this app doesn't know yet: show it as a normal bubble.
-            const outgoing = m.authorId === t.memberId;
+            const outgoing = m.authorId === memberId;
             return (
               <SwipeToReply enabled={canReply} onReply={() => startReply(m)}>
                 <MessageBubble
                   message={m}
                   outgoing={outgoing}
                   showAuthor={isGroup && !outgoing}
+                  gutter={isGroup && !outgoing}
                   tail
-                  replyTo={m.replyToId ? (t.byId.get(m.replyToId) ?? null) : null}
+                  replyTo={m.replyToId ? (byIdRef.current.get(m.replyToId) ?? null) : null}
                   receipt={null}
-                  seenBy={null}
-                  memberId={t.memberId}
+                  memberId={memberId}
                   showTaskRef={showTaskRef}
                   onLongPress={openActions}
                   onPressReply={jumpToMessage}
-                  onPressReaction={(mm, e) => void t.react(mm.id, e)}
-                  onOpenImage={setViewerImage}
-                  onOpenVideo={setViewerVideo}
+                  onPressReaction={onPressReaction}
+                  onOpenMedia={setViewer}
+                  find={searchQuery}
+                  active={search.activeId === m.id}
                 />
               </SwipeToReply>
             );
@@ -244,11 +596,10 @@ export default function ChatScreen() {
                 <SystemCard
                   message={m}
                   card={card}
-                  memberId={t.memberId}
+                  memberId={memberId}
                   onLongPress={openActions}
-                  onPressReaction={(mm, e) => void t.react(mm.id, e)}
-                  onOpenImage={setViewerImage}
-                  onOpenVideo={setViewerVideo}
+                  onPressReaction={onPressReaction}
+                  onOpenMedia={setViewer}
                 />
               </SwipeToReply>
             </View>
@@ -258,7 +609,7 @@ export default function ChatScreen() {
           const o = item.item;
           const fake: Message = {
             id: o.localId,
-            authorId: t.memberId,
+            authorId: memberId,
             authorName: "You",
             authorImageUrl: null,
             body: o.body,
@@ -271,25 +622,39 @@ export default function ChatScreen() {
             mentions: [],
             important: false,
           };
+          const bubble = (
+            <MessageBubble
+              message={fake}
+              outgoing
+              showAuthor={false}
+              tail={item.tail}
+              replyTo={o.replyToId ? (byIdRef.current.get(o.replyToId) ?? null) : null}
+              receipt={o.status === "failed" ? "failed" : "pending"}
+              memberId={memberId}
+              onLongPress={() => onPendingPress(o.localId, o.status === "failed", o.error)}
+              onPressReply={jumpToMessage}
+              onPressReaction={NOOP}
+              onOpenMedia={setViewer}
+              find={searchQuery}
+              active={false}
+            />
+          );
+          if (o.status === "failed") {
+            return (
+              <Pressable onPress={() => onPendingPress(o.localId, true, o.error)}>
+                {bubble}
+                <Text style={styles.failedText}>Not sent · tap for options</Text>
+              </Pressable>
+            );
+          }
+          // Same wrapper tree as `case "message"` so settling from pending to
+          // sent updates the receipt icon in place without unmounting the bubble.
           return (
-            <Pressable onPress={() => onPendingPress(o.localId, o.status === "failed", o.error)}>
-              <MessageBubble
-                message={fake}
-                outgoing
-                showAuthor={false}
-                tail={item.tail}
-                replyTo={o.replyToId ? (t.byId.get(o.replyToId) ?? null) : null}
-                receipt={o.status === "failed" ? "failed" : "pending"}
-                seenBy={null}
-                memberId={t.memberId}
-                onLongPress={() => onPendingPress(o.localId, o.status === "failed", o.error)}
-                onPressReply={jumpToMessage}
-                onPressReaction={() => {}}
-                onOpenImage={setViewerImage}
-                onOpenVideo={setViewerVideo}
-              />
-              {o.status === "failed" ? <Text style={styles.failedText}>Not sent · tap for options</Text> : null}
-            </Pressable>
+            <View>
+              <SwipeToReply enabled={false} onReply={NOOP}>
+                {bubble}
+              </SwipeToReply>
+            </View>
           );
         }
         case "message":
@@ -298,22 +663,27 @@ export default function ChatScreen() {
           const highlighted = highlightId === m.id;
           return (
             <View style={highlighted ? styles.highlight : undefined}>
-              <SwipeToReply enabled={canReply} onReply={() => startReply(m)}>
+              <SwipeToReply
+                enabled={canReply}
+                onReply={() => startReply(m)}
+                onSwipeLeft={item.outgoing ? () => setInfoMessageId(m.id) : undefined}
+              >
                 <MessageBubble
                   message={m}
                   outgoing={item.outgoing}
                   showAuthor={item.showAuthor}
+                  gutter={isGroup && !item.outgoing}
                   tail={item.tail}
-                  replyTo={m.replyToId ? (t.byId.get(m.replyToId) ?? null) : null}
+                  replyTo={m.replyToId ? (byIdRef.current.get(m.replyToId) ?? null) : null}
                   receipt={item.receipt}
-                  seenBy={item.seenBy}
-                  memberId={t.memberId}
+                  memberId={memberId}
                   showTaskRef={showTaskRef}
                   onLongPress={openActions}
                   onPressReply={jumpToMessage}
-                  onPressReaction={(mm, e) => void t.react(mm.id, e)}
-                  onOpenImage={setViewerImage}
-                  onOpenVideo={setViewerVideo}
+                  onPressReaction={onPressReaction}
+                  onOpenMedia={setViewer}
+                  find={searchQuery}
+                  active={search.activeId === m.id}
                 />
               </SwipeToReply>
             </View>
@@ -321,16 +691,25 @@ export default function ChatScreen() {
         }
       }
     },
-    [t, isGroup, isClient, showTaskRef, highlightId, openActions, jumpToMessage, onPendingPress, canReply, startReply],
+    [
+      memberId,
+      isGroup,
+      isClient,
+      showTaskRef,
+      highlightId,
+      openActions,
+      jumpToMessage,
+      onPendingPress,
+      onPressReaction,
+      canReply,
+      startReply,
+      searchQuery,
+      search.activeId,
+    ],
   );
 
   return (
-    <KeyboardAvoidingView
-      style={styles.screen}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-    >
-      <ChatHeader meta={t.meta} title={title} typingNames={typingNames} inboxUnread={inboxUnread} onBack={goBack} />
-
+    <View style={styles.screen}>
       <View style={styles.body}>
         {t.loading ? (
           <LoadingState />
@@ -344,15 +723,23 @@ export default function ChatScreen() {
           />
         ) : (
           <View style={styles.listWrap}>
+            <KeyboardDock closed={0} opened={insets.bottom - space.sm} style={styles.listLift}>
             <FlatList
               ref={listRef}
+              style={styles.list}
               data={items}
               inverted
-              keyExtractor={(it) => it.key}
+              keyExtractor={rowKeyOf}
               renderItem={renderItem}
               onEndReached={() => void t.loadOlder()}
               onEndReachedThreshold={0.6}
               onScroll={onScroll}
+              onScrollBeginDrag={onScrollBeginDrag}
+              onScrollEndDrag={onScrollEndDrag}
+              onMomentumScrollBegin={onMomentumScrollBegin}
+              onMomentumScrollEnd={onMomentumScrollEnd}
+              onViewableItemsChanged={onViewableItemsChanged}
+              viewabilityConfig={VIEWABILITY}
               scrollEventThrottle={64}
               onScrollToIndexFailed={(info) => {
                 listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: true });
@@ -377,58 +764,232 @@ export default function ChatScreen() {
                   <EmptyState icon="chatbubble-ellipses-outline" title="No messages yet" body="Say hello 👋" />
                 </View>
               }
-              contentContainerStyle={items.length === 0 ? styles.emptyList : styles.listContent}
+              contentContainerStyle={
+                items.length === 0
+                  ? styles.emptyList
+                  : [styles.listContent, {
+                      paddingTop: space.sm + composerHeight + insets.bottom,
+                      paddingBottom: insets.top + HEADER_ROW + voiceBarInset,
+                    }]
+              }
+              automaticallyAdjustKeyboardInsets={false}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
-              // Keep the view still while older pages load above; follow new
-              // messages when already (nearly) at the bottom.
-              maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 120 }}
+              // Keep the view still while older pages load. New messages snap
+              // into place above; a slow animated scroll reads as a linear slide.
+              maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
               removeClippedSubviews={Platform.OS === "android"}
               initialNumToRender={20}
               maxToRenderPerBatch={12}
               windowSize={9}
             />
+            </KeyboardDock>
 
-            {awayFromBottom || t.newBelow > 0 ? (
-              <Pressable onPress={scrollToBottom} style={styles.fab} accessibilityRole="button" accessibilityLabel="Scroll to latest">
-                <Ionicons name="chevron-down" size={22} color={colors.textPrimary} />
-                {t.newBelow > 0 ? (
-                  <View style={styles.fabBadge}>
-                    <Text style={styles.fabBadgeText}>{t.newBelow > 99 ? "99+" : t.newBelow}</Text>
-                  </View>
-                ) : null}
-              </Pressable>
-            ) : null}
+            <KeyboardDock
+              closed={-(insets.bottom + composerHeight + space.sm)}
+              opened={-(composerHeight + space.sm * 2)}
+              style={styles.fabDock}
+              pointerEvents={showJump || mentionQueue.length > 0 ? "box-none" : "none"}
+            >
+              {mentionQueue.length > 0 ? (
+                <MentionJumpButton count={mentionQueue.length} onPress={jumpToMention} />
+              ) : null}
+              <Animated.View style={jumpFade} pointerEvents={showJump ? "auto" : "none"}>
+                <JumpButton
+                  count={t.newBelow}
+                  onPress={t.anchored ? t.jumpToLatest : scrollToBottom}
+                />
+              </Animated.View>
+            </KeyboardDock>
+            <Animated.View pointerEvents="none" style={[styles.dateFloat, { top: insets.top + HEADER_ROW + voiceBarInset }, dateFade]}>
+              {scrollDate ? (
+                <View style={styles.dateBadge}>
+                  <Text style={styles.chipText}>{scrollDate}</Text>
+                </View>
+              ) : null}
+            </Animated.View>
           </View>
         )}
 
         {t.meta ? (
+          <KeyboardDock
+            closed={-insets.bottom}
+            opened={-space.sm}
+            pointerEvents={searchOpen ? "none" : "box-none"}
+            style={[styles.composerDock, searchOpen && styles.composerHidden]}
+          >
+          <DockShade extend={insets.bottom}>
           <Composer
             meta={t.meta}
             mode={mode}
             memberId={t.memberId}
+            incomingDraft={incomingDraft}
+            onHeight={onComposerHeight}
             onCancelMode={() => setMode({ kind: "new", replyTo: null })}
             onSend={({ text, mentions, files }) => {
+              stickRef.current = true;
+              forceSnap.current = true;
               t.send({ text, mentions, files, replyToId: mode.kind === "new" ? (mode.replyTo?.id ?? null) : null });
-              requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }));
             }}
             onSaveEdit={t.edit}
             onTyping={t.notifyTyping}
           />
+          </DockShade>
+          </KeyboardDock>
         ) : null}
       </View>
+
+      <ChatHeader
+        meta={t.meta}
+        title={title}
+        typingNames={typingNames}
+        inboxUnread={inboxUnread}
+        onBack={goBack}
+        onSearch={() => setSearchOpen(true)}
+        onOpenInfo={() =>
+          router.push({ pathname: "/chat-info/[threadId]", params: { threadId } })
+        }
+        searching={searchOpen}
+        query={search.query}
+        onQuery={search.setQuery}
+        onCloseSearch={() => {
+          setSearchOpen(false);
+          search.setQuery("");
+        }}
+      />
+      {searchOpen && search.query.trim().length >= 2 ? (
+        <KeyboardDock closed={-insets.bottom} opened={-space.sm} style={styles.matchDock}>
+          <DockShade extend={insets.bottom}>
+          <MatchBar
+            index={search.index}
+            count={search.hits.length}
+            busy={search.busy}
+            onOlder={search.older}
+            onNewer={search.newer}
+          />
+          </DockShade>
+        </KeyboardDock>
+      ) : null}
 
       <MessageActions
         target={actionTarget}
         memberId={t.memberId}
         canReply={canReply}
+        openedAt={openedAt}
         onClose={() => setActionTarget(null)}
         onReact={reactFromSheet}
         onAction={runAction}
+        onDelete={deleteHeld}
       />
-      <ImageViewer image={viewerImage} onClose={() => setViewerImage(null)} />
-      <VideoViewer video={viewerVideo} onClose={() => setViewerVideo(null)} />
-    </KeyboardAvoidingView>
+
+      {(() => {
+        const infoMsg = infoMessageId ? (t.byId.get(infoMessageId) ?? null) : null;
+        return (
+          <MessageInfoModal
+            message={infoMsg}
+            replyTo={infoMsg?.replyToId ? (t.byId.get(infoMsg.replyToId) ?? null) : null}
+            memberId={t.memberId}
+            peerMemberIds={t.meta?.peerMemberIds ?? []}
+            memberNames={t.meta?.memberNames ?? {}}
+            memberAvatars={t.meta?.memberAvatars ?? {}}
+            peerReads={t.peerReads}
+            peerDeliveries={t.peerDeliveries}
+            onClose={() => setInfoMessageId(null)}
+          />
+        );
+      })()}
+      {toast ? (
+        <View pointerEvents="none" style={styles.toastWrap}>
+          <View style={styles.toast}>
+            <Text style={styles.toastText}>{toast}</Text>
+          </View>
+        </View>
+      ) : null}
+      <MediaViewer open={viewer} context={t.meta?.title ?? null} memberId={t.memberId} onClose={() => setViewer(null)} />
+      <Sheet visible={Boolean(sharePicker)} onClose={() => setSharePicker(null)}>
+        {sharePicker?.text ? (
+          <>
+            <SheetItem
+              icon="chatbubble-outline"
+              label="Share message text"
+              onPress={() => {
+                const text = sharePicker.text;
+                setSharePicker(null);
+                afterModalDismiss(() => exportText(text));
+              }}
+            />
+            {sharePicker.attachments.length > 0 ? <SheetSeparator /> : null}
+          </>
+        ) : null}
+        {sharePicker?.attachments.map((att) => (
+          <SheetItem
+            key={att.id}
+            icon={
+              att.isImage
+                ? "image-outline"
+                : isVideoAttachment(att)
+                  ? "videocam-outline"
+                  : isVoiceAttachment(att)
+                    ? "mic-outline"
+                    : "document-text-outline"
+            }
+            label={att.name || (att.isImage ? "Photo" : isVideoAttachment(att) ? "Video" : "File")}
+            onPress={() => {
+              setSharePicker(null);
+              afterModalDismiss(() => exportAttachment(att));
+            }}
+          />
+        ))}
+      </Sheet>
+      <ReactionSheet
+        message={reactionMessage}
+        memberId={memberId}
+        memberNames={t.meta?.memberNames ?? {}}
+        onClose={() => setReactionMessage(null)}
+        onReact={(id, emoji) => void t.react(id, emoji)}
+      />
+    </View>
+  );
+}
+
+function MentionJumpButton({ count, onPress }: { count: number; onPress: () => void }) {
+  const label = count > 1 ? `${count} mentions` : "Mention";
+  const body = (
+    <Text style={styles.mentionGlyph}>@</Text>
+  );
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`Jump to ${label}`}>
+      {liquidGlass() ? (
+        <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive style={styles.fab}>
+          {body}
+        </GlassView>
+      ) : (
+        <View style={[styles.fab, styles.fabSolid]}>{body}</View>
+      )}
+      <View style={styles.fabBadge}>
+        <Text style={styles.fabBadgeText}>{count > 99 ? "99+" : count}</Text>
+      </View>
+    </Pressable>
+  );
+}
+
+function JumpButton({ count, onPress }: { count: number; onPress: () => void }) {
+  const icon = <Ionicons name="chevron-down" size={18} color={colors.textPrimary} />;
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel="Scroll to latest">
+      {liquidGlass() ? (
+        <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive style={styles.fab}>
+          {icon}
+        </GlassView>
+      ) : (
+        <View style={[styles.fab, styles.fabSolid]}>{icon}</View>
+      )}
+      {count > 0 ? (
+        <View style={styles.fabBadge}>
+          <Text style={styles.fabBadgeText}>{count > 99 ? "99+" : count}</Text>
+        </View>
+      ) : null}
+    </Pressable>
   );
 }
 
@@ -436,6 +997,8 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.chatWallpaper },
   body: { flex: 1 },
   listWrap: { flex: 1 },
+  listLift: { flex: 1 },
+  list: { flex: 1 },
   listContent: { paddingVertical: space.sm },
   emptyList: { flexGrow: 1 },
   emptyInverted: { flex: 1, transform: [{ scaleY: -1 }] },
@@ -458,18 +1021,40 @@ const styles = StyleSheet.create({
   },
   unreadText: { ...type.footnote, color: colors.textSecondary },
   olderSpinner: { paddingVertical: space.md },
-  highlight: { backgroundColor: "rgba(0, 168, 132, 0.14)" },
+  highlight: { backgroundColor: "rgba(10, 132, 255, 0.14)" },
   failedText: { ...type.caption, color: colors.danger, alignSelf: "flex-end", marginRight: space.md, marginBottom: 4 },
-  fab: {
+  composerDock: { position: "absolute", left: 0, right: 0, bottom: 0 },
+  composerHidden: { opacity: 0 },
+  matchDock: { position: "absolute", left: 0, right: 0, bottom: 0, zIndex: 6 },
+  fabDock: {
     position: "absolute",
-    right: space.md,
-    bottom: space.md,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: colors.surface,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    alignItems: "center",
+    gap: space.sm,
+    paddingRight: space.md,
+  },
+  mentionGlyph: { ...type.title, color: colors.primary },
+  dateFloat: { position: "absolute", left: 0, right: 0, alignItems: "center" },
+  dateBadge: {
+    backgroundColor: colors.dateChipBg,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+  },
+  fab: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
+    overflow: "hidden",
+  },
+  fabSolid: {
+    backgroundColor: colors.surface,
     shadowColor: "#000",
     shadowOpacity: 0.4,
     shadowRadius: 6,
@@ -489,4 +1074,12 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   fabBadgeText: { color: colors.primaryText, fontSize: 11, fontWeight: "700" },
+  toastWrap: { position: "absolute", left: 0, right: 0, bottom: 120, alignItems: "center" },
+  toast: {
+    backgroundColor: colors.surfaceElevated,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
+  },
+  toastText: { ...type.footnote, color: colors.textPrimary },
 });

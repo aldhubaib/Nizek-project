@@ -5,7 +5,7 @@ import type { ReceiptState } from "@/lib/read-receipts";
 
 /**
  * WhatsApp-style delivery marks on own bubbles:
- * clock = still sending · one grey tick = sent · two grey = seen by some ·
+ * clock = still sending · one grey tick = sent · two grey = delivered ·
  * two blue = seen by everyone.
  */
 export function Ticks({ state, size = 15 }: { state: ReceiptState | "pending" | "failed"; size?: number }) {
@@ -18,7 +18,7 @@ export function Ticks({ state, size = 15 }: { state: ReceiptState | "pending" | 
   if (state === "sent") {
     return <Ionicons name="checkmark" size={size} color={colors.bubbleMeta} />;
   }
-  const tint = state === "all" ? colors.tickRead : colors.bubbleMeta;
+  const tint = state === "read" ? colors.tickRead : colors.bubbleMeta;
   return (
     <View style={[styles.double, { width: size + 5, height: size }]}>
       <Ionicons name="checkmark" size={size} color={tint} style={styles.first} />

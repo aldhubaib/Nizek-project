@@ -11,7 +11,7 @@ import {
 import { AppState, type AppStateStatus } from "react-native";
 import { Centrifuge, type Subscription } from "centrifuge";
 import { API_URL } from "@/lib/config";
-import { sessionCookie } from "@/lib/auth-client";
+import { notifyUnauthorized, sessionCookie } from "@/lib/auth-client";
 
 /**
  * One WebSocket to Centrifugo for the whole app (same server + channels the
@@ -40,7 +40,6 @@ export type RealtimeContextValue = {
   connected: boolean;
   memberId: string;
   subscribe: (channel: string, onMessage: MessageHandler, onReconnect?: ReconnectHandler) => () => void;
-  publish: (channel: string, data: unknown) => void;
 };
 
 const RealtimeContext = createContext<RealtimeContextValue | null>(null);
@@ -77,6 +76,13 @@ async function fetchToken(channel?: string): Promise<string> {
     body: JSON.stringify(channel ? { channel } : {}),
     credentials: "omit",
   });
+  if (res.status === 401) {
+    void notifyUnauthorized(res.status);
+    throw new Error(`token ${res.status}`);
+  }
+  if (res.status === 403) {
+    throw new Error(`token ${res.status}`);
+  }
   if (!res.ok) throw new Error(`token ${res.status}`);
   const data = (await res.json()) as { token: string };
   return data.token;
@@ -189,10 +195,15 @@ export function RealtimeProvider({
         } catch {}
       });
     });
-    // After a gap: Centrifugo replays what it still has; whatever it could not
-    // replay is covered by each screen's "changes since" call.
+    // Only fire catch-up on reconnects (not the initial subscribe, which runs
+    // right alongside the screen's initial load). Centrifugo sets `recovered`
+    // when it already replayed every missed publication on the socket.
+    let subscribedOnce = false;
     sub.on("subscribed", (ctx) => {
-      if (!ctx.wasRecovering) return;
+      if (!subscribedOnce) {
+        subscribedOnce = true;
+        return;
+      }
       reconnectHandlers.forEach((h) => {
         try {
           h({ recovered: Boolean(ctx.recovered) });
@@ -237,20 +248,9 @@ export function RealtimeProvider({
     [ensureSub],
   );
 
-  const publish = useCallback((channel: string, data: unknown) => {
-    const client = clientRef.current;
-    if (!client) return;
-    const sub = client.getSubscription(channel);
-    if (sub && sub.state === "subscribed") {
-      sub.publish(data).catch(() => client.publish(channel, data).catch(() => {}));
-      return;
-    }
-    client.publish(channel, data).catch(() => {});
-  }, []);
-
   const value = useMemo<RealtimeContextValue>(
-    () => ({ enabled: Boolean(wsUrl), connected, memberId, subscribe, publish }),
-    [wsUrl, connected, memberId, subscribe, publish],
+    () => ({ enabled: Boolean(wsUrl), connected, memberId, subscribe }),
+    [wsUrl, connected, memberId, subscribe],
   );
 
   return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;
@@ -275,14 +275,18 @@ export function useChannel(
     reconnectRef.current = onReconnect;
   });
 
+  const subscribe = rt?.subscribe;
+  const enabled = rt?.enabled;
   useEffect(() => {
-    if (!rt || !rt.enabled || !channel) return;
-    return rt.subscribe(
+    if (!subscribe || !enabled || !channel) return;
+    return subscribe(
       channel,
       (data) => handlerRef.current(data),
       (ctx) => reconnectRef.current?.(ctx),
     );
-  }, [rt, channel]);
+    // `connected` must stay out of this identity so background disconnect does
+    // not tear down subscriptions and lose Centrifugo stream recovery.
+  }, [subscribe, enabled, channel]);
 }
 
 export function userChannel(memberId: string): string {
@@ -340,9 +344,8 @@ export function useTyping(
     const now = Date.now();
     if (now - lastSentRef.current < 1500) return;
     lastSentRef.current = now;
-    rt?.publish(channel, { type: "typing", memberId: rt.memberId, channel });
     void sendTyping().catch(() => {});
-  }, [rt, channel, sendTyping]);
+  }, [channel, sendTyping]);
 
   return { typing: Object.keys(typingMap), notifyTyping };
 }

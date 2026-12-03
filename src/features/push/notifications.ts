@@ -10,6 +10,7 @@ import { IosAuthorizationStatus } from "expo-notifications/build/NotificationPer
 import * as Device from "expo-device";
 import Constants from "expo-constants";
 import { getActiveThread } from "@/features/thread/active-thread";
+import { colors } from "@/theme";
 
 /** Must match the server (`MOBILE_PUSH_CHANNEL_ID`) and app.json `defaultChannel`. */
 export const CHANNEL_ID = "messages";
@@ -93,7 +94,7 @@ export async function ensureAndroidChannel(): Promise<void> {
     description: "New chat messages and mentions",
     importance: AndroidImportance.MAX,
     vibrationPattern: [0, 250, 250, 250],
-    lightColor: "#00A884",
+    lightColor: colors.primary,
     lockscreenVisibility: AndroidNotificationVisibility.PRIVATE,
     sound: "default",
     enableVibrate: true,
@@ -112,6 +113,11 @@ export type PushStatus =
   | "error";
 
 export function projectId(): string | null {
+  // The installed dev build bakes Constants at compile time. A project id added
+  // later is invisible there until the next native build, so the bundle also
+  // carries EXPO_PUBLIC_EAS_PROJECT_ID.
+  const fromBundle = process.env.EXPO_PUBLIC_EAS_PROJECT_ID?.trim();
+  if (fromBundle) return fromBundle;
   return (
     Constants.easConfig?.projectId ??
     (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId ??
@@ -119,6 +125,7 @@ export function projectId(): string | null {
   );
 }
 
+/** A real phone can register an Expo push token. Emulators can still show the permission dialog. */
 export function isPushSupportedHere(): boolean {
   return Device.isDevice && Platform.OS !== "web";
 }
@@ -143,10 +150,15 @@ function summarize(s: Notifications.NotificationPermissionsStatus): "granted" | 
   return s.canAskAgain && s.status !== "denied" ? "undetermined" : "denied";
 }
 
-export async function fetchExpoToken(): Promise<string> {
+export async function fetchExpoToken(devicePushToken?: Notifications.DevicePushToken): Promise<string> {
   const id = projectId();
   if (!id) throw new NotConfiguredError();
-  const t = await Notifications.getExpoPushTokenAsync({ projectId: id });
+  // Passing the token we already have skips registerForRemoteNotifications.
+  // Calling that from the token listener makes APNs emit the listener again.
+  const t = await Notifications.getExpoPushTokenAsync({
+    projectId: id,
+    ...(devicePushToken ? { devicePushToken } : {}),
+  });
   return t.data;
 }
 

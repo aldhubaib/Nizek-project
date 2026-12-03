@@ -1,6 +1,5 @@
 import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useQueryClient } from "@tanstack/react-query";
 import { Ionicons } from "@expo/vector-icons";
 import { signOut } from "@/lib/auth-client";
 import { API_URL, APP_VERSION } from "@/lib/config";
@@ -10,13 +9,14 @@ import { useMe } from "@/features/session/me";
 import { usePush } from "@/features/push/PushProvider";
 import type { PushStatus } from "@/features/push/notifications";
 import { useRealtime } from "@/realtime/centrifugo";
+import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
 
 /** Profile + sign out. Profile details are managed in the panel. */
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
+  const voiceBarInset = useVoiceBarInset();
   const me = useMe();
   const rt = useRealtime();
-  const queryClient = useQueryClient();
 
   const confirmSignOut = () => {
     Alert.alert("Log out?", "You'll need to sign in with Google again.", [
@@ -24,7 +24,7 @@ export default function SettingsScreen() {
       {
         text: "Log out",
         style: "destructive",
-        onPress: () => void signOut().then(() => queryClient.clear()),
+        onPress: () => void signOut(),
       },
     ]);
   };
@@ -48,7 +48,8 @@ export default function SettingsScreen() {
   return (
     <ScrollView
       style={styles.screen}
-      contentContainerStyle={{ paddingTop: insets.top, paddingBottom: insets.bottom + space.xxl }}
+      contentInsetAdjustmentBehavior="automatic"
+      contentContainerStyle={{ paddingTop: insets.top + voiceBarInset, paddingBottom: space.xxl }}
     >
       <View style={styles.navBar}>
         <Text style={styles.largeTitle}>Settings</Text>
@@ -109,6 +110,18 @@ export default function SettingsScreen() {
 
       <View style={styles.group}>
         <Pressable
+          onPress={() => void Linking.openURL(`${API_URL}/privacy`)}
+          accessibilityRole="link"
+          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+        >
+          <Ionicons name="document-text-outline" size={22} color={colors.textSecondary} style={styles.rowIcon} />
+          <Text style={styles.rowLabel}>Privacy policy</Text>
+          <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
+        </Pressable>
+      </View>
+
+      <View style={styles.group}>
+        <Pressable
           onPress={confirmSignOut}
           accessibilityRole="button"
           style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
@@ -119,7 +132,7 @@ export default function SettingsScreen() {
       </View>
 
       <Text style={styles.footer}>
-        Nizek {APP_VERSION}
+        NizekOS {APP_VERSION}
         {"\n"}
         {host}
       </Text>
@@ -151,23 +164,23 @@ function describePush(status: PushStatus): {
         tint: colors.danger,
         icon: "notifications-off-outline",
         actionable: true,
-        hint: "Notifications are blocked for Nizek. Tap to open the phone's settings and allow them.",
+        hint: "Notifications are blocked for NizekOS. Tap to open the phone's settings and allow them.",
       };
     case "unsupported":
       return {
-        label: "Needs a real phone",
+        label: "Unavailable",
         tint: colors.textSecondary,
         icon: "notifications-off-outline",
         actionable: false,
-        hint: "Push notifications do not work in the simulator. Install the app on a phone to test them.",
+        hint: "Push notifications are not available on this device.",
       };
     case "not-configured":
       return {
         label: "Not set up",
         tint: colors.warning,
-        icon: "construct-outline",
+        icon: "notifications-off-outline",
         actionable: false,
-        hint: "This build has no push project. Run `npx eas init` in the mobile folder and rebuild (see README).",
+        hint: "Push notifications are not enabled for this build yet.",
       };
     case "error":
     default:

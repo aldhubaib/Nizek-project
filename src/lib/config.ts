@@ -1,4 +1,5 @@
 import Constants from "expo-constants";
+import { TurboModuleRegistry } from "react-native";
 
 /**
  * "production" for the real app, "staging" for the build made with
@@ -17,30 +18,65 @@ export const APP_SCHEME: string = (() => {
   return scheme ?? "nizek";
 })();
 
-/** Port the Nizek panel's Next.js dev server listens on. */
-const PANEL_DEV_PORT = 3000;
+/** Port the Nizek panel's Next.js dev server listens on. 3000 is another app. */
+const PANEL_DEV_PORT = 3001;
 
 function trimSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
+function hostnameOf(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    if (value.includes("://")) return new URL(value).hostname || null;
+  } catch {
+    // host:port, no scheme
+  }
+  const host = value.split(":")[0];
+  return host || null;
+}
+
 /**
- * The computer running `expo start`, as seen from the device — e.g.
- * "192.168.1.20" on a phone, "localhost" on the iOS Simulator. Lets a developer
- * run the panel and the app on one machine with no configuration at all.
+ * The computer running Metro, as the phone already reached it.
+ * The installed dev build's Expo config has no hostUri, so the bundle URL is
+ * the source that is actually set: a LAN address on a phone, localhost on the Simulator.
  */
 function devHost(): string | null {
+  try {
+    const source = TurboModuleRegistry.get<{ getConstants: () => { scriptURL?: string } }>("SourceCode");
+    const fromBundle = hostnameOf(source?.getConstants?.().scriptURL);
+    if (fromBundle) return fromBundle;
+  } catch {
+    // SourceCode is absent outside a device bundle.
+  }
   const hostUri =
     Constants.expoConfig?.hostUri ??
     (Constants.manifest2?.extra?.expoGo?.debuggerHost as string | undefined);
-  if (!hostUri) return null;
-  const host = hostUri.split(":")[0];
-  return host || null;
+  return hostnameOf(hostUri);
+}
+
+/**
+ * `npm run local` sets the API to localhost so the Simulator hits this Mac.
+ * On a phone, localhost is the phone. Metro already advertises the Mac's LAN
+ * address in hostUri; use that host and keep the port from the env URL.
+ */
+function rewriteLoopback(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return trimSlash(url);
+  }
+  const loopback = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+  const host = devHost();
+  if (!loopback || !host || host === "localhost" || host === "127.0.0.1") return trimSlash(url);
+  parsed.hostname = host;
+  return trimSlash(parsed.toString());
 }
 
 function resolveApiUrl(): string {
   const fromEnv = process.env.EXPO_PUBLIC_API_URL?.trim();
-  if (fromEnv) return trimSlash(fromEnv);
+  if (fromEnv) return rewriteLoopback(fromEnv);
   // The variant's own server (the staging panel for APP_VARIANT=staging).
   const fromVariant = Constants.expoConfig?.extra?.apiUrl;
   if (typeof fromVariant === "string" && fromVariant.trim()) return trimSlash(fromVariant.trim());

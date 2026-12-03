@@ -2,6 +2,12 @@ import { useCallback, useEffect, useRef } from "react";
 import { AppState } from "react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import {
+  loadInboxSyncCursor,
+  loadInboxThreads,
+  saveInboxSyncCursor,
+  saveInboxThreads,
+} from "@/lib/local-store";
 import type { InboxThread, UserEvent } from "@/lib/types";
 import { nextSyncCursor } from "@/lib/thread-sync";
 import { useChannel, useRealtime, userChannel } from "@/realtime/centrifugo";
@@ -12,7 +18,7 @@ export const INBOX_QUERY_KEY = ["inbox"] as const;
 const ANNOUNCEMENTS_THREAD_ID = "conv-announcements";
 
 /** Threads sorted newest first, Announcements pinned on top (server order). */
-function sortThreads(threads: InboxThread[]): InboxThread[] {
+export function sortThreads(threads: InboxThread[]): InboxThread[] {
   const pinned = threads.filter((t) => t.id === ANNOUNCEMENTS_THREAD_ID);
   const rest = threads
     .filter((t) => t.id !== ANNOUNCEMENTS_THREAD_ID)
@@ -42,14 +48,25 @@ export function useInbox() {
 
   const query = useQuery({
     queryKey: INBOX_QUERY_KEY,
+    initialData: () => {
+      const cached = loadInboxThreads();
+      return cached.length > 0 ? sortThreads(cached) : undefined;
+    },
+    initialDataUpdatedAt: 0,
     queryFn: async () => {
       const res = await api.inbox();
-      syncCursorRef.current = nextSyncCursor(res.serverTime);
-      return sortThreads(res.threads ?? []);
+      const cursor = nextSyncCursor(res.serverTime);
+      syncCursorRef.current = cursor;
+      saveInboxSyncCursor(cursor);
+      const sorted = sortThreads(res.threads ?? []);
+      saveInboxThreads(sorted);
+      return sorted;
     },
   });
 
-  const syncCursorRef = useRef<string>(nextSyncCursor(new Date().toISOString(), 60_000));
+  const syncCursorRef = useRef<string>(
+    loadInboxSyncCursor() ?? nextSyncCursor(new Date().toISOString(), 60_000),
+  );
   const syncingRef = useRef(false);
 
   const syncChanges = useCallback(async () => {
@@ -57,8 +74,14 @@ export function useInbox() {
     syncingRef.current = true;
     try {
       const res = await api.inboxChanges(syncCursorRef.current);
-      syncCursorRef.current = nextSyncCursor(res.serverTime);
-      if (res.threads) queryClient.setQueryData(INBOX_QUERY_KEY, sortThreads(res.threads));
+      const cursor = nextSyncCursor(res.serverTime);
+      syncCursorRef.current = cursor;
+      saveInboxSyncCursor(cursor);
+      if (res.threads) {
+        const sorted = sortThreads(res.threads);
+        saveInboxThreads(sorted);
+        queryClient.setQueryData(INBOX_QUERY_KEY, sorted);
+      }
     } catch {
       // Best effort — the next open or realtime event reconciles.
     } finally {
@@ -82,7 +105,12 @@ export function useInbox() {
 
   const patch = useCallback(
     (fn: (threads: InboxThread[]) => InboxThread[]) => {
-      queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) => (prev ? fn(prev) : prev));
+      queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) => {
+        if (!prev) return prev;
+        const next = fn(prev);
+        saveInboxThreads(next);
+        return next;
+      });
     },
     [queryClient],
   );
@@ -103,6 +131,10 @@ export function useInbox() {
         }
         const fromMe = ev.authorId === memberId;
         const viewing = getActiveThread() === ev.threadId;
+        const keepUnread = ev.bumpUnread === false;
+        if (!fromMe && !viewing && !keepUnread) {
+          void api.markDelivered(ev.threadId).catch(() => {});
+        }
         patch((threads) =>
           sortThreads(
             threads.map((t) =>
@@ -110,9 +142,15 @@ export function useInbox() {
                 ? {
                     ...t,
                     lastMessage: ev.lastMessage,
-                    lastAuthor: fromMe ? "You" : ev.lastAuthor,
+                    lastAuthor: keepUnread ? ev.lastAuthor : fromMe ? "You" : ev.lastAuthor,
                     lastAt: ev.lastAt,
-                    unread: fromMe || viewing ? t.unread : t.unread + 1,
+                    unread: keepUnread || fromMe || viewing ? t.unread : t.unread + 1,
+                    mentionUnread:
+                      keepUnread || fromMe || viewing
+                        ? t.mentionUnread
+                        : ev.mentionedIds?.includes(memberId)
+                          ? true
+                          : t.mentionUnread,
                   }
                 : t,
             ),
@@ -126,39 +164,59 @@ export function useInbox() {
           ev.linkUrls.map((u) => threadIdFromLinkUrl(String(u))).filter((x): x is string => Boolean(x)),
         );
         if (ids.size === 0) return;
-        patch((threads) => threads.map((t) => (ids.has(t.id) ? { ...t, unread: 0 } : t)));
+        patch((threads) =>
+          threads.map((t) =>
+            ids.has(t.id) ? { ...t, unread: 0, markedUnread: false, mentionUnread: false } : t,
+          ),
+        );
         return;
       }
 
       if (ev.type === "notification.read-all") {
-        patch((threads) => threads.map((t) => ({ ...t, unread: 0 })));
+        patch((threads) =>
+          threads.map((t) => ({ ...t, unread: 0, markedUnread: false, mentionUnread: false })),
+        );
       }
     },
-    () => void syncChanges(),
+    ({ recovered }) => {
+      if (!recovered) void syncChanges();
+    },
   );
 
   /** Instant: the pill disappears the moment the user opens the chat. */
   const clearUnread = useCallback(
     (threadId: string) => {
-      patch((threads) => threads.map((t) => (t.id === threadId && t.unread > 0 ? { ...t, unread: 0 } : t)));
-    },
-    [patch],
-  );
-
-  /** Own message sent from the composer: move the row up right away. */
-  const previewOwnMessage = useCallback(
-    (threadId: string, preview: string) => {
       patch((threads) =>
-        sortThreads(
-          threads.map((t) =>
-            t.id === threadId
-              ? { ...t, lastMessage: preview, lastAuthor: "You", lastAt: new Date().toISOString() }
-              : t,
-          ),
+        threads.map((t) =>
+          t.id === threadId && (t.unread > 0 || t.markedUnread || t.mentionUnread)
+            ? { ...t, unread: 0, markedUnread: false, mentionUnread: false }
+            : t,
         ),
       );
     },
     [patch],
+  );
+
+  /** Reminder on this account only. Does not tell the other person. */
+  const rememberUnread = useCallback(
+    (threadId: string) => {
+      patch((threads) => threads.map((t) => (t.id === threadId ? { ...t, markedUnread: true } : t)));
+      void api.markUnread(threadId).catch(() => {
+        void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY });
+      });
+    },
+    [patch, queryClient],
+  );
+
+  /** Mark the chat read from the list. This is a real read, so receipts go out. */
+  const markReadThread = useCallback(
+    (threadId: string) => {
+      clearUnread(threadId);
+      void api.markRead(threadId).catch(() => {
+        void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY });
+      });
+    },
+    [clearUnread, queryClient],
   );
 
   return {
@@ -168,16 +226,28 @@ export function useInbox() {
     error: query.error,
     refetch: query.refetch,
     clearUnread,
-    previewOwnMessage,
+    rememberUnread,
+    markReadThread,
   };
 }
 
-/** Sum of unread across threads, for the tab badge. */
+/** Real unread messages, or 1 for a personal reminder that has none. */
+export function inboxAttention(thread: Pick<InboxThread, "unread" | "markedUnread">): number {
+  if (thread.unread > 0) return thread.unread;
+  return thread.markedUnread ? 1 : 0;
+}
+
+/** Chats that still need a look. A chat with four new messages counts once. */
+export function unreadChatCount(threads: Pick<InboxThread, "unread" | "markedUnread">[]): number {
+  return threads.reduce((sum, thread) => sum + (thread.unread > 0 || thread.markedUnread ? 1 : 0), 0);
+}
+
+/** Unread chats, for the Chats tab and the count beside Back. */
 export function useInboxUnreadTotal(): number {
   const { data } = useQuery<InboxThread[]>({
     queryKey: INBOX_QUERY_KEY,
     queryFn: async () => sortThreads((await api.inbox()).threads ?? []),
     staleTime: Infinity,
   });
-  return (data ?? []).reduce((sum, t) => sum + (t.unread ?? 0), 0);
+  return unreadChatCount(data ?? []);
 }

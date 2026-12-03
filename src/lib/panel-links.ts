@@ -1,5 +1,6 @@
 import * as WebBrowser from "expo-web-browser";
 import { Linking } from "react-native";
+import { api } from "./api";
 import { API_URL } from "./config";
 import { colors } from "@/theme";
 
@@ -24,9 +25,19 @@ export function panelUrl(path: string): string {
   return `${API_URL}${path}`;
 }
 
-/** Opens a panel page in the in-app browser (Safari sheet / Custom Tab). */
+/**
+ * Opens a panel page in the in-app browser (Safari sheet / Custom Tab).
+ * The sheet does not share the app's keychain cookie, so we trade the
+ * session for a one-time URL first. If that fails, the page still opens.
+ */
 export async function openPanel(path: string): Promise<void> {
-  await openUrl(panelUrl(path));
+  try {
+    const { url } = await api.panelHandoff(path);
+    await openUrl(url);
+    return;
+  } catch {
+    await openUrl(panelUrl(path));
+  }
 }
 
 /** Any http(s) link from a message: in-app browser, with the system as fallback. */

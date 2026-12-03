@@ -1,6 +1,6 @@
 /**
  * Wire types for `/api/mobile/*`. These mirror the DTOs the panel's chat
- * actions return (system/nizek-project/src/actions/messages.ts) — keep the two
+ * actions return (Nizek-project/src/actions/messages.ts) — keep the two
  * in step when a field is added there.
  */
 
@@ -31,10 +31,53 @@ export type InboxThread = {
   lastAuthor: string;
   lastAt: string;
   unread: number;
+  /** Personal reminder. Can be set when unread is 0. Their read receipt is unchanged. */
+  markedUnread?: boolean;
+  /** An unread message in this chat @mentions the viewer. */
+  mentionUnread?: boolean;
+  /** Per-thread notification level. Missing means every message. */
+  notifications?: "all" | "mentions" | "none";
   avatar: string; // hex colour for the initials avatar
   initials: string;
   inactive: boolean;
   readOnly?: boolean;
+  /** A 1:1 direct message. Search lists it under Chats, by the other person's name. */
+  oneToOne?: boolean;
+};
+
+export type Person = {
+  id: string;
+  name: string;
+  email: string;
+  imageUrl: string | null;
+};
+
+export type FileSearchKind = "image" | "video" | "audio" | "file";
+
+export type FileSearchHit = {
+  id: string;
+  messageId: string;
+  threadId: string;
+  threadName: string;
+  name: string;
+  contentType: string | null;
+  kind: FileSearchKind;
+  createdAt: string;
+  matchStart: number;
+  matchEnd: number;
+};
+
+export type MessageSearchHit = {
+  id: string;
+  threadId: string;
+  threadName: string;
+  authorName: string;
+  createdAt: string;
+  snippet: string;
+  matchStart: number;
+  matchEnd: number;
+  starred: boolean;
+  oneToOne: boolean;
 };
 
 export type InboxResponse = { threads: InboxThread[] | null; serverTime: string };
@@ -60,13 +103,18 @@ export type ThreadMeta = {
   subtitle: string;
   avatarUrl: string | null;
   memberNames: Record<string, string>;
+  memberAvatars?: Record<string, string | null>;
+  memberRoles?: Record<string, string>;
   peerMemberIds: string[];
   mentionables: { id: string; name: string }[];
   peerReads: Record<string, string>;
+  peerDeliveries?: Record<string, string>;
   inactive: boolean;
   readOnly: boolean;
   replyOnly: boolean;
   isClientRoom: boolean;
+  /** Resolved notification level for this viewer. */
+  notifications?: "all" | "mentions" | "none";
 };
 
 export type Attachment = {
@@ -76,6 +124,40 @@ export type Attachment = {
   contentType: string | null;
   sizeBytes: number | null;
   isImage: boolean;
+  /** Voice notes: length, when the sender recorded it on a client that measures it. */
+  durationMs?: number | null;
+  /** Voice notes: loudness bars, 0–100 each, oldest first. */
+  waveform?: number[] | null;
+};
+
+export type ThreadMediaItem = {
+  id: string;
+  messageId: string;
+  name: string;
+  url: string;
+  contentType: string | null;
+  sizeBytes: number | null;
+  isImage: boolean;
+  isVideo: boolean;
+  createdAt: string;
+};
+
+export type ThreadLink = {
+  id: string;
+  messageId: string;
+  url: string;
+  host: string;
+  createdAt: string;
+};
+
+export type ThreadLinkPage = {
+  items: ThreadLink[];
+  hasMore: boolean;
+};
+
+export type ThreadMediaPage = {
+  items: ThreadMediaItem[];
+  hasMore: boolean;
 };
 
 export type ReactionSummary = { emoji: string; memberIds: string[] };
@@ -176,6 +258,7 @@ export type LinkPreview = {
 
 export type Message = CardPayloads & {
   id: string;
+  clientMessageId?: string | null;
   authorId: string;
   authorName: string;
   authorImageUrl: string | null;
@@ -195,8 +278,12 @@ export type Message = CardPayloads & {
 export type MessagesPage = {
   messages: Message[]; // oldest → newest
   hasMore: boolean;
+  /** Set when the page is a window around an older message and newer ones remain. */
+  hasMoreNewer?: boolean;
   lastReadAt: string | null;
   unreadCount: number;
+  /** Unread messages that @mention the viewer, oldest first. */
+  mentionIds?: string[];
 };
 
 export type ThreadResponse = { meta: ThreadMeta; page: MessagesPage };
@@ -206,11 +293,14 @@ export type ThreadChanges = {
   deletedIds: string[];
   serverTime: string;
   truncated: boolean;
+  peerReads?: Record<string, string>;
+  peerDeliveries?: Record<string, string>;
 };
 
 /** What `POST …/messages` returns (the panel's MessageDTO). */
 export type SentMessage = {
   id: string;
+  clientMessageId?: string | null;
   taskId: string | null;
   projectId: string | null;
   conversationId: string | null;
@@ -240,10 +330,20 @@ export type AttachmentInput = {
   url: string;
   fileSize?: number | null;
   mimeType?: string | null;
+  durationMs?: number | null;
+  waveform?: number[] | null;
 };
 
-/** Reactions the server accepts (same allow-list as the panel). */
-export const REACTION_EMOJIS = ["👍", "❤️", "😂", "🎉", "✅", "👀"] as const;
+/** Reactions the server accepts. Keep in sync with ALLOWED_EMOJIS on the panel. */
+export const REACTION_EMOJIS = [
+  "👍", "❤️", "😂", "😮", "😢", "🙏",
+  "🔥", "🎉", "👏", "✅", "👀", "💯",
+  "😍", "🤔", "😭", "🤣", "🙌", "👎",
+  "💪", "✨", "🤝", "😴", "🤯", "🥳",
+] as const;
+
+/** Own messages newer than this can be removed for the whole chat. Matches the panel. */
+export const DELETE_FOR_EVERYONE_MS = 48 * 60 * 60 * 1000;
 
 /** Centrifugo payloads on a thread channel. */
 export type ThreadEvent =
@@ -252,7 +352,8 @@ export type ThreadEvent =
   | { type: "message.deleted"; messageId: string }
   | { type: "reaction.updated"; messageId: string; reactions: ReactionSummary[] }
   | { type: "thread.read"; memberId: string; lastReadAt: string }
-  | { type: "typing"; memberId: string; channel: string };
+  | { type: "thread.delivered"; memberId: string; lastDeliveredAt: string }
+  | { type: "typing"; memberId: string; name?: string; channel: string };
 
 /** Centrifugo payloads on the user's own channel. */
 export type UserEvent =
@@ -264,8 +365,15 @@ export type UserEvent =
       lastMessage: string;
       lastAt: string;
       kind?: "client" | "direct" | "project";
+      /** Body @mentions on the new message. */
+      mentionedIds?: string[];
+      /**
+       * False for a reaction (or a reaction being removed). The row preview
+       * updates and unread stays put. lastAuthor is already the final label.
+       */
+      bumpUnread?: boolean;
     }
   | { type: "notification.new"; [k: string]: unknown }
   | { type: "notification.read"; inboxUnread?: number; linkUrls?: string[]; tags?: string[] }
   | { type: "notification.read-all"; inboxUnread?: number; linkUrls?: string[]; tags?: string[] }
-  | { type: "typing"; memberId: string; channel: string };
+  | { type: "typing"; memberId: string; name?: string; channel: string };

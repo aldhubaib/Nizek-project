@@ -14,9 +14,20 @@
       "extends": "staging",
       "developmentClient": true
     },
-    "production": {}
+    "production": {
+      "env": {
+        "APP_VARIANT": "production",
+        "EXPO_PUBLIC_API_URL": "https://panel.nizek.com",
+        "SENTRY_DISABLE_AUTO_UPLOAD": "true"
+      }
+    }
   },
   "submit": {
-    "production": {}
+    "production": {
+      "ios": {
+        "ascAppId": "6840994442",
+        "appleTeamId": "35S7HUEQGP"
+      }
+    }
   }
 }

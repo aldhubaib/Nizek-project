@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "Nizek",
-    "slug": "nizek-mobile",
-    "version": "0.1.0",
+    "name": "NizekOS",
+    "slug": "nizekos",
+    "version": "1.0.0",
     "scheme": "nizek",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -10,18 +10,22 @@
     "backgroundColor": "#000000",
     "ios": {
       "bundleIdentifier": "com.nizek.chat",
+      "buildNumber": "2",
       "supportsTablet": false,
       "infoPlist": {
-        "NSPhotoLibraryUsageDescription": "Nizek needs your photos to send pictures in chats.",
-        "NSCameraUsageDescription": "Nizek uses the camera to take photos to send in chats.",
-        "NSMicrophoneUsageDescription": "Nizek uses the microphone to record voice messages.",
+        "NSPhotoLibraryUsageDescription": "NizekOS needs your photos to send pictures in chats.",
+        "NSPhotoLibraryAddUsageDescription": "NizekOS saves photos and videos from chats to your library.",
+        "NSCameraUsageDescription": "NizekOS uses the camera to take photos to send in chats.",
+        "NSMicrophoneUsageDescription": "NizekOS uses the microphone to record voice messages.",
+        "ITSAppUsesNonExemptEncryption": false,
         "UIViewControllerBasedStatusBarAppearance": false
       }
     },
     "android": {
       "package": "com.nizek.chat",
+      "versionCode": 2,
       "adaptiveIcon": {
-        "backgroundColor": "#0B141A",
+        "backgroundColor": "#FFFFFF",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
@@ -29,6 +33,7 @@
     },
     "plugins": [
       "expo-router",
+      "expo-sqlite",
       "expo-secure-store",
       "expo-web-browser",
       "expo-image",
@@ -36,16 +41,16 @@
         "expo-splash-screen",
         {
           "image": "./assets/splash-icon.png",
-          "imageWidth": 160,
+          "imageWidth": 280,
           "resizeMode": "contain",
-          "backgroundColor": "#0B141A"
+          "backgroundColor": "#FFFFFF"
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Nizek needs your photos to send pictures in chats.",
-          "cameraPermission": "Nizek uses the camera to take photos to send in chats."
+          "photosPermission": "NizekOS needs your photos to send pictures in chats.",
+          "cameraPermission": "NizekOS uses the camera to take photos to send in chats."
         }
       ],
       "expo-document-picker",
@@ -53,23 +58,37 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Nizek uses the microphone to record voice messages."
+          "microphonePermission": "NizekOS uses the microphone to record voice messages."
         }
       ],
       [
         "expo-notifications",
         {
           "icon": "./assets/notification-icon.png",
-          "color": "#00A884",
+          "color": "#0A84FF",
           "defaultChannel": "messages",
           "enableBackgroundRemoteNotifications": true
         }
       ],
       "expo-asset",
-      "expo-video"
+      "expo-video",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "NizekOS needs your photos to send pictures in chats.",
+          "savePhotosPermission": "NizekOS saves photos and videos from chats to your library.",
+          "granularPermissions": ["photo", "video"]
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "owner": "azizalessas-team",
+    "extra": {
+      "eas": {
+        "projectId": "f3977f36-a407-4673-8fb6-94d2bfd90cda"
+      }
     }
   }
 }
