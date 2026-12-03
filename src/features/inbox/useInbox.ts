@@ -12,7 +12,7 @@ export const INBOX_QUERY_KEY = ["inbox"] as const;
 const ANNOUNCEMENTS_THREAD_ID = "conv-announcements";
 
 /** Threads sorted newest first, Announcements pinned on top (server order). */
-function sortThreads(threads: InboxThread[]): InboxThread[] {
+export function sortThreads(threads: InboxThread[]): InboxThread[] {
   const pinned = threads.filter((t) => t.id === ANNOUNCEMENTS_THREAD_ID);
   const rest = threads
     .filter((t) => t.id !== ANNOUNCEMENTS_THREAD_ID)
@@ -103,7 +103,8 @@ export function useInbox() {
         }
         const fromMe = ev.authorId === memberId;
         const viewing = getActiveThread() === ev.threadId;
-        if (!fromMe && !viewing) {
+        const keepUnread = ev.bumpUnread === false;
+        if (!fromMe && !viewing && !keepUnread) {
           void api.markDelivered(ev.threadId).catch(() => {});
         }
         patch((threads) =>
@@ -113,11 +114,11 @@ export function useInbox() {
                 ? {
                     ...t,
                     lastMessage: ev.lastMessage,
-                    lastAuthor: fromMe ? "You" : ev.lastAuthor,
+                    lastAuthor: keepUnread ? ev.lastAuthor : fromMe ? "You" : ev.lastAuthor,
                     lastAt: ev.lastAt,
-                    unread: fromMe || viewing ? t.unread : t.unread + 1,
+                    unread: keepUnread || fromMe || viewing ? t.unread : t.unread + 1,
                     mentionUnread:
-                      fromMe || viewing
+                      keepUnread || fromMe || viewing
                         ? t.mentionUnread
                         : ev.mentionedIds?.includes(memberId)
                           ? true

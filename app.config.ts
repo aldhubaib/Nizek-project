@@ -12,7 +12,7 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
  *             localhost) and EAS_PROJECT_ID / extra.eas.projectId
  *
  * Both staging and production install side by side on one phone. The panel must
- * trust the variant's scheme for Google sign-in (system/nizek-project →
+ * trust the variant's scheme for Google sign-in (Nizek-project →
  * src/lib/mobile/scheme.ts); staging does, production trusts only nizek://.
  *
  * Use the npm scripts (`npm run start:staging`) or the eas.json profiles so

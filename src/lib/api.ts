@@ -185,6 +185,9 @@ export const api = {
   people: () => request<{ people: Person[] }>("/api/mobile/people"),
   openDm: (memberId: string) =>
     request<{ threadId: string }>("/api/mobile/dm", { method: "POST", body: { memberId } }),
+  /** One-time URL that signs the in-app browser in as this person. */
+  panelHandoff: (path: string) =>
+    request<{ url: string }>("/api/mobile/panel-handoff", { method: "POST", body: { path } }),
   searchMessages: (
     q: string,
     cursor: { before: string; beforeId: string } | { fileBefore: string; fileBeforeId: string } | null,

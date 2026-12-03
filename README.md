@@ -2,7 +2,7 @@
 
 The Nizek chat system on a phone, with the look and feel of WhatsApp for iOS (dark mode only).
 Built with Expo (React Native) and Expo Router. It talks to the same server as the web panel
-(`system/nizek-project`), so the people, chats and messages are the same everywhere.
+(the sibling repo `Nizek-project`), so the people, chats and messages are the same everywhere.
 
 ## What it does
 
@@ -10,8 +10,8 @@ Built with Expo (React Native) and Expo Router. It talks to the same server as t
   is refused by the server with a clear message.
 - **Chats tab** – every project, direct, client and announcements chat, newest first, with the
   last message, time, blue unread badge, "typing…" and live updates. Search, filter chips
-  (All / Unread / Projects / Direct / Clients), pull to refresh. Chats are created on the
-  panel only; the app has no "new chat" button or API.
+  (All / Unread / Projects / Direct / Clients), pull to refresh. A new direct chat starts
+  from the people picker. Project and client rooms are still created on the panel.
 - **Chat screen** – WhatsApp-style bubbles (blue for you), day chips, "N unread messages"
   marker, sender names and colours in group rooms, reply quotes (tap to jump), reactions
   (👍 ❤️ 😂 🎉 ✅ 👀), ticks (sent / seen by some / seen by all), "Seen by…" in groups,
@@ -58,19 +58,16 @@ Requirements: Node 20+, Xcode (iOS) or Android Studio, and the panel running loc
 deployed.
 
 ```bash
-cd mobile
 npm install
 cp .env.example .env          # optional, see below
-npm run ios                   # or: npm run android
+npm run start:staging         # Metro for the installed Nizek Staging app
 ```
 
-`npm run ios` makes a development build and installs it on the iOS Simulator. Google
-sign-in opens in a browser sheet and comes back to the app through the `nizek://` link.
-It needs CocoaPods (`brew install cocoapods`) the first time.
-
-Day to day, when the app is already installed on the Simulator, you only need the
-JavaScript server: run `npm start`, then tap the Nizek icon on the Simulator. Rebuild with
-`npm run ios` after adding a native package or changing `app.json`.
+Day to day the staging app is already on the phone. `npm run start:staging` serves
+JavaScript on port 8082. Reload is enough for JS. A native change rebuilds with
+`APP_VARIANT=staging npx expo run:ios --port 8082 --device <udid>`. Do not run
+`npm run ios:staging`: that script is `expo prebuild --clean` and deletes the iOS
+signing setup.
 
 The scripts pin Metro to port 8082 so this app never fights with another Expo project
 running on the default port 8081. Keep using the `npm` scripts (not bare `npx expo start`),
@@ -80,10 +77,9 @@ because the installed build looks for Metro on 8082.
 
 | Situation | What to set |
 | --- | --- |
-| iOS Simulator + panel on `localhost:3000` | Nothing. The app finds the panel on the machine running `expo start`. |
-| Staging panel (copy of live data, safe to break) | Nothing either: use the staging variant, `npm run ios:staging` (see below). |
-| Real phone on the same Wi-Fi | Google will not redirect to a LAN address, so set `EXPO_PUBLIC_API_URL` to a tunnel URL (e.g. ngrok) or to the deployed panel. The panel's `NEXT_PUBLIC_APP_URL` must match. |
-| Deployed panel | `EXPO_PUBLIC_API_URL=https://your-panel.example.com` |
+| Staging app (the one we run) | Nothing. It talks to `https://nizek-staging.up.railway.app`. |
+| Local panel | `EXPO_PUBLIC_API_URL=http://localhost:3001`. Port 3000 is a different app. |
+| Real phone on the same Wi-Fi, local panel | The phone cannot use `localhost`. Set `EXPO_PUBLIC_API_URL` to the Mac's LAN address on port 3001. Google will not redirect to a LAN address, so sign-in against a local panel needs a public URL. |
 
 ### Staging
 
@@ -98,18 +94,15 @@ The app has a matching **staging variant**, a second app that installs next to t
 | scheme (sign-in deep link) | `nizek://` | `nizek-staging://` |
 | server | whatever `EXPO_PUBLIC_API_URL` says, else the dev machine | the staging panel |
 
-The variant is selected with `APP_VARIANT=staging`, read by `app.config.ts`. Use the scripts:
+The variant is selected with `APP_VARIANT=staging`, read by `app.config.ts`.
 
 ```bash
-npm run ios:staging        # build + install "Nizek Staging" on the Simulator (regenerates ios/)
-npm run android:staging    # same for Android
-npm run start:staging      # day to day: only Metro, for an installed staging build
+npm run start:staging      # day to day: Metro only, for an installed staging build
 ```
 
-`ios:staging` / `android:staging` regenerate the native project (`expo prebuild --clean`)
-because the bundle id differs from the real app's; to go back to the real app afterwards run
-`npx expo prebuild --clean` once, then `npm run ios` as usual. `EXPO_PUBLIC_API_URL` still wins
-when set, so a staging build can be pointed elsewhere for a test.
+`npm run ios:staging` and `npm run android:staging` run `expo prebuild --clean`. On iOS
+that deletes the signing setup. Do not use them to rebuild the phone that is already
+installed. `EXPO_PUBLIC_API_URL` still wins when set.
 
 The staging panel trusts `nizek-staging://` for Google sign-in (`MOBILE_APP_SCHEMES` in the
 panel's `.railway/railway.ts`); production trusts only `nizek://`, so a staging build cannot
@@ -136,7 +129,7 @@ credentials. Everything else (server routes, worker, database) is already in pla
 
 1. **Create the Expo project** (adds `extra.eas.projectId` to `app.json`):
    ```bash
-   cd mobile && npx eas init
+   npx eas init
    ```
    Without it the Settings tab shows "Notifications: Not set up" and nothing is sent.
 2. **iOS credentials** – build with EAS at least once (`npx eas build -p ios`) and let it create
@@ -162,7 +155,7 @@ npm run doctor      # expo-doctor
 
 ## How it fits with the panel
 
-The server side of this app lives in `system/nizek-project`:
+The server side of this app lives in the sibling repo `Nizek-project`:
 
 - `src/lib/auth-server.ts` – Better Auth gained the Expo plugin and trusts `nizek://` (and
   `exp://` in development) as a callback origin. Sign-in rules are unchanged: Google only, and
@@ -171,7 +164,7 @@ The server side of this app lives in `system/nizek-project`:
   server action the web panel uses (`src/actions/messages.ts`), so permissions and behaviour
   are identical. Routes: `me`, `inbox`, `threads/[id]` (+ `messages`, `changes`, `read`,
   `typing`), `messages/[id]` (edit, delete, `reactions`, `important`), `important`,
-  `push/token`, `active-thread`. There is deliberately no route to create a chat.
+  `push/token`, `active-thread`, and `dm` (open or create a direct chat).
 - `src/lib/mobile/thread-meta.ts` – resolves a thread id to its title, members, channel and
   read-only rules, mirroring the web chat page.
 - Uploads go through the existing `POST /api/upload`; realtime through the existing
@@ -187,7 +180,6 @@ The server side of this app lives in `system/nizek-project`:
 ## Project layout
 
 ```
-mobile/
   app.json                 Expo config (dark only, scheme nizek, permissions)
   app.config.ts            Staging variant (APP_VARIANT=staging): name, ids, scheme, server
   eas.json                 EAS build profiles: development, staging, production

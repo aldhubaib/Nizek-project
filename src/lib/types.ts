@@ -1,6 +1,6 @@
 /**
  * Wire types for `/api/mobile/*`. These mirror the DTOs the panel's chat
- * actions return (system/nizek-project/src/actions/messages.ts) — keep the two
+ * actions return (Nizek-project/src/actions/messages.ts) — keep the two
  * in step when a field is added there.
  */
 
@@ -282,6 +282,8 @@ export type MessagesPage = {
   hasMoreNewer?: boolean;
   lastReadAt: string | null;
   unreadCount: number;
+  /** Unread messages that @mention the viewer, oldest first. */
+  mentionIds?: string[];
 };
 
 export type ThreadResponse = { meta: ThreadMeta; page: MessagesPage };
@@ -363,6 +365,11 @@ export type UserEvent =
       kind?: "client" | "direct" | "project";
       /** Body @mentions on the new message. */
       mentionedIds?: string[];
+      /**
+       * False for a reaction (or a reaction being removed). The row preview
+       * updates and unread stays put. lastAuthor is already the final label.
+       */
+      bumpUnread?: boolean;
     }
   | { type: "notification.new"; [k: string]: unknown }
   | { type: "notification.read"; inboxUnread?: number; linkUrls?: string[]; tags?: string[] }

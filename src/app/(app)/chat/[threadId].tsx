@@ -33,13 +33,14 @@ import { KeyboardDock } from "@/features/thread/KeyboardDock";
 import { ChatHeader, DockShade, HEADER_ROW } from "@/features/thread/ChatHeader";
 import { MatchBar, useChatSearch } from "@/features/thread/ThreadSearch";
 import { MessageActions, type DeleteScope, type MessageAction } from "@/features/thread/MessageActions";
+import { ReactionSheet } from "@/features/thread/ReactionSheet";
 import { MessageInfoModal } from "@/features/thread/MessageInfoModal";
 import type { HeldMessage } from "@/features/thread/held-message";
 import { MediaViewer, type MediaOpen } from "@/features/thread/MediaViewer";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { Sheet, SheetItem, SheetSeparator } from "@/components/Sheet";
 import { liquidGlass } from "@/components/liquid-glass";
-import { useIsClient } from "@/features/session/me";
+import { useIsClient, useMe } from "@/features/session/me";
 import { formatCardShareText, shareAttachment, shareText } from "@/features/share/export";
 import { useStagedShareDraft } from "@/features/share/draft-handoff";
 import { isVideoAttachment } from "@/features/thread/cards";
@@ -82,7 +83,9 @@ export default function ChatScreen() {
   const queryClient = useQueryClient();
   const inboxUnread = useInboxUnreadTotal();
   const isClient = useIsClient();
+  const me = useMe();
   const t = useThread(threadId, messageId);
+  const [reactionMessage, setReactionMessage] = useState<Message | null>(null);
   const incomingDraft = useStagedShareDraft(threadId);
 
   // Keep list renderItem free of `t` / typing so a typing tick only paints the header.
@@ -192,6 +195,37 @@ export default function ChatScreen() {
   // Inside a task's own chat the "Task · T-001" chip would only repeat the header.
   const showTaskRef = !t.meta?.target.taskId;
 
+  // Unread @mentions, oldest first. Ones already scrolled past stay gone for this visit.
+  const [mentionVisit, setMentionVisit] = useState(() => ({
+    threadId,
+    openedAt: new Date().toISOString(),
+    dismissed: [] as string[],
+  }));
+  if (mentionVisit.threadId !== threadId) {
+    setMentionVisit({ threadId, openedAt: new Date().toISOString(), dismissed: [] });
+  }
+  const mentionQueue = useMemo(() => {
+    const dismissed = new Set(mentionVisit.dismissed);
+    const fromServer = (t.mentionIds ?? []).filter((id) => !dismissed.has(id));
+    const have = new Set(fromServer);
+    const mine = me.user.name.trim().toLowerCase();
+    const live: string[] = [];
+    for (const m of t.messages) {
+      if (have.has(m.id) || dismissed.has(m.id)) continue;
+      if (m.authorId === t.memberId || m.createdAt <= mentionVisit.openedAt) continue;
+      const tagsMe = m.mentions.some((name) => {
+        const value = name.trim().toLowerCase();
+        return value === "all" || (mine.length > 0 && value === mine);
+      });
+      if (tagsMe) live.push(m.id);
+    }
+    return [...fromServer, ...live];
+  }, [mentionVisit, t.mentionIds, t.messages, t.memberId, me.user.name]);
+  const mentionQueueRef = useRef(mentionQueue);
+  useEffect(() => {
+    mentionQueueRef.current = mentionQueue;
+  }, [mentionQueue]);
+
   // ── Scrolling ──────────────────────────────────────────────────────────────
   const revealDate = useCallback(() => {
     setDateOn(true);
@@ -215,8 +249,24 @@ export default function ChatScreen() {
         const label = dayLabel(token.item);
         if (!label) continue;
         setScrollDate((prev) => (prev === label ? prev : label));
-        return;
+        break;
       }
+      const visible = new Set<string>();
+      for (const token of viewableItems) {
+        const item = token.item;
+        if (item && (item.type === "message" || item.type === "card")) visible.add(item.key);
+      }
+      if (visible.size === 0) return;
+      setMentionVisit((prev) => {
+        const dismissed = new Set(prev.dismissed);
+        let changed = false;
+        for (const id of mentionQueueRef.current) {
+          if (!visible.has(id) || dismissed.has(id)) continue;
+          dismissed.add(id);
+          changed = true;
+        }
+        return changed ? { ...prev, dismissed: [...dismissed] } : prev;
+      });
     },
     [],
   );
@@ -336,6 +386,15 @@ export default function ChatScreen() {
     },
     [items, t],
   );
+
+  const jumpToMention = useCallback(() => {
+    const id = mentionQueue[0];
+    if (!id) return;
+    setMentionVisit((prev) =>
+      prev.dismissed.includes(id) ? prev : { ...prev, dismissed: [...prev.dismissed, id] },
+    );
+    jumpToMessage(id);
+  }, [mentionQueue, jumpToMessage]);
 
   // ── Message actions ────────────────────────────────────────────────────────
   const openActions = useCallback((held: HeldMessage) => {
@@ -473,8 +532,8 @@ export default function ChatScreen() {
     ]);
   }, []);
 
-  const onPressReaction = useCallback((mm: Message, emoji: string) => {
-    void reactRef.current(mm.id, emoji);
+  const onPressReaction = useCallback((mm: Message) => {
+    setReactionMessage(mm);
   }, []);
 
   const goBack = useCallback(() => {
@@ -730,8 +789,11 @@ export default function ChatScreen() {
               closed={-(insets.bottom + composerHeight + space.sm)}
               opened={-(composerHeight + space.sm * 2)}
               style={styles.fabDock}
-              pointerEvents={showJump ? "box-none" : "none"}
+              pointerEvents={showJump || mentionQueue.length > 0 ? "box-none" : "none"}
             >
+              {mentionQueue.length > 0 ? (
+                <MentionJumpButton count={mentionQueue.length} onPress={jumpToMention} />
+              ) : null}
               <Animated.View style={jumpFade} pointerEvents={showJump ? "auto" : "none"}>
                 <JumpButton
                   count={t.newBelow}
@@ -879,7 +941,35 @@ export default function ChatScreen() {
           />
         ))}
       </Sheet>
+      <ReactionSheet
+        message={reactionMessage}
+        memberId={memberId}
+        memberNames={t.meta?.memberNames ?? {}}
+        onClose={() => setReactionMessage(null)}
+        onReact={(id, emoji) => void t.react(id, emoji)}
+      />
     </View>
+  );
+}
+
+function MentionJumpButton({ count, onPress }: { count: number; onPress: () => void }) {
+  const label = count > 1 ? `${count} mentions` : "Mention";
+  const body = (
+    <Text style={styles.mentionGlyph}>@</Text>
+  );
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`Jump to ${label}`}>
+      {liquidGlass() ? (
+        <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive style={styles.fab}>
+          {body}
+        </GlassView>
+      ) : (
+        <View style={[styles.fab, styles.fabSolid]}>{body}</View>
+      )}
+      <View style={styles.fabBadge}>
+        <Text style={styles.fabBadgeText}>{count > 99 ? "99+" : count}</Text>
+      </View>
+    </Pressable>
   );
 }
 
@@ -936,7 +1026,18 @@ const styles = StyleSheet.create({
   composerDock: { position: "absolute", left: 0, right: 0, bottom: 0 },
   composerHidden: { opacity: 0 },
   matchDock: { position: "absolute", left: 0, right: 0, bottom: 0, zIndex: 6 },
-  fabDock: { position: "absolute", left: 0, right: 0, bottom: 0, alignItems: "center" },
+  fabDock: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    alignItems: "center",
+    gap: space.sm,
+    paddingRight: space.md,
+  },
+  mentionGlyph: { ...type.title, color: colors.primary },
   dateFloat: { position: "absolute", left: 0, right: 0, alignItems: "center" },
   dateBadge: {
     backgroundColor: colors.dateChipBg,

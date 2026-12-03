@@ -56,7 +56,7 @@
     "ios": "expo run:ios --port 8082",
     "android": "expo run:android --port 8082",
     "start:go": "expo start --go --port 8082",
-    "start:staging": "APP_VARIANT=staging expo start --port 8082",
+    "start:staging": "node scripts/start-staging.mjs",
     "ios:staging": "APP_VARIANT=staging expo prebuild --platform ios --clean && APP_VARIANT=staging expo run:ios --port 8082",
     "android:staging": "APP_VARIANT=staging expo prebuild --platform android --clean && APP_VARIANT=staging expo run:android --port 8082",
     "lint": "expo lint",

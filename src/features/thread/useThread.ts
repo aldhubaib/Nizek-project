@@ -25,7 +25,8 @@ import {
 } from "@/lib/thread-sync";
 import { encodeMentions, type Mentionable } from "@/lib/mentions";
 import { useChannel, useRealtime, useTyping } from "@/realtime/centrifugo";
-import { INBOX_QUERY_KEY } from "@/features/inbox/useInbox";
+import { INBOX_QUERY_KEY, sortThreads } from "@/features/inbox/useInbox";
+import { reactionExcerpt, reactionPreviewLine } from "@/lib/reaction-preview";
 import { useActiveThreadHeartbeat } from "@/features/push/useActiveThreadHeartbeat";
 
 export type LocalFile = {
@@ -159,6 +160,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
   /** Frozen at open so the "N unread messages" chip does not jump around. */
   const [unreadMarker, setUnreadMarker] = useState<{ firstId: string; count: number } | null>(null);
   const [newBelow, setNewBelow] = useState(0);
+  const [mentionIds, setMentionIds] = useState<string[]>([]);
 
   // ── Initial load ───────────────────────────────────────────────────────────
   // Only touches state after the network round-trip, so it is safe to kick off
@@ -179,6 +181,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
         setAnchored(stay);
         const firstId = firstUnreadMessageId(res.page.messages, memberId, res.page.lastReadAt);
         setUnreadMarker(firstId && res.page.unreadCount > 0 ? { firstId, count: res.page.unreadCount } : null);
+        setMentionIds(res.page.mentionIds ?? []);
         setError(null);
         setLoading(false);
       },
@@ -410,12 +413,16 @@ export function useThread(threadId: string, focusMessageId?: string) {
 
   // ── Sending ────────────────────────────────────────────────────────────────
   const bumpInboxPreview = useCallback(
-    (preview: string) => {
+    (preview: string, author = "You") => {
       queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) => {
         if (!prev) return prev;
         const now = new Date().toISOString();
-        return prev.map((t) =>
-          t.id === threadId ? { ...t, lastMessage: preview, lastAuthor: "You", lastAt: now } : t,
+        return sortThreads(
+          prev.map((t) =>
+            t.id === threadId
+              ? { ...t, lastMessage: preview, lastAuthor: author, lastAt: now }
+              : t,
+          ),
         );
       });
     },
@@ -539,15 +546,32 @@ export function useThread(threadId: string, focusMessageId?: string) {
 
   const react = useCallback(
     async (messageId: string, emoji: string) => {
+      const current = messagesRef.current.find((m) => m.id === messageId);
+      const removing = current?.reactions.some(
+        (r) => r.emoji === emoji && r.memberIds.includes(memberId),
+      );
+      if (current && !removing) {
+        bumpInboxPreview(
+          reactionPreviewLine({
+            oneToOne: meta?.kind === "direct",
+            actorIsViewer: true,
+            actorName: "",
+            emoji,
+            excerpt: reactionExcerpt(current.body),
+          }),
+          "",
+        );
+      }
       const toggle = (list: ReactionSummary[]): ReactionSummary[] => {
-        const idx = list.findIndex((r) => r.emoji === emoji);
-        if (idx === -1) return [...list, { emoji, memberIds: [memberId] }];
-        const r = list[idx];
-        const mine = r.memberIds.includes(memberId);
-        const memberIds = mine ? r.memberIds.filter((id) => id !== memberId) : [...r.memberIds, memberId];
-        const next = [...list];
-        if (memberIds.length === 0) next.splice(idx, 1);
-        else next[idx] = { ...r, memberIds };
+        const mineOnThis = list.some((r) => r.emoji === emoji && r.memberIds.includes(memberId));
+        const cleared = list
+          .map((r) => ({ ...r, memberIds: r.memberIds.filter((id) => id !== memberId) }))
+          .filter((r) => r.memberIds.length > 0);
+        if (mineOnThis) return cleared;
+        const idx = cleared.findIndex((r) => r.emoji === emoji);
+        if (idx === -1) return [...cleared, { emoji, memberIds: [memberId] }];
+        const next = [...cleared];
+        next[idx] = { ...next[idx], memberIds: [...next[idx].memberIds, memberId] };
         return next;
       };
       setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions: toggle(m.reactions) } : m)));
@@ -558,7 +582,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
         setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions: toggle(m.reactions) } : m)));
       }
     },
-    [memberId],
+    [memberId, bumpInboxPreview, meta],
   );
 
   const toggleImportant = useCallback(
@@ -584,6 +608,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
   return {
     meta,
     messages,
+    mentionIds,
     byId,
     outbox,
     rowKeys,
