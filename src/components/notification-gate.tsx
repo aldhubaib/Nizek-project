@@ -3,8 +3,9 @@
 /**
  * Push onboarding, two strengths:
  *
- * - Full-screen blocking gate for the states a button of ours cannot fix —
- *   permission blocked at the OS, or an iPhone that has not installed the app.
+ * - Full-screen blocking gate when notification permission is blocked at the OS.
+ *   A phone browser that has not installed the home-screen app is not gated:
+ *   chat push lives in the native app, and this panel still has to open.
  * - A dismissible top banner for everything one tap can finish (permission not
  *   asked yet, a retryable failure). "Not now" snoozes it for seven days in
  *   localStorage; the user keeps working meanwhile. Push sending itself is

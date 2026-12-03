@@ -39,15 +39,26 @@ function markUnreadDelivered(threads: InboxThread[] | null) {
  * GET /api/mobile/inbox?since=ISO  → `{ threads: null }` when nothing changed
  */
 export const GET = mobileRoute(async (req: NextRequest) => {
+  const t0 = performance.now();
+  await requireUser();
+  const tAuth = performance.now();
   const since = req.nextUrl.searchParams.get("since");
   if (since) {
     const changes = await getInboxChangesSince(since);
     const filtered = mobileInboxThreads(changes.threads);
     markUnreadDelivered(filtered);
+    const tEnd = performance.now();
+    console.info(
+      `[mobile-timing] route=GET/inbox mode=since authMs=${Math.round(tAuth - t0)} dbMs=${Math.round(tEnd - tAuth)} totalMs=${Math.round(tEnd - t0)} changed=${filtered !== null}`,
+    );
     return { threads: filtered, serverTime: changes.serverTime };
   }
   const threads = await getInboxThreads();
   const filtered = mobileInboxThreads(threads);
   markUnreadDelivered(filtered);
+  const tEnd = performance.now();
+  console.info(
+    `[mobile-timing] route=GET/inbox mode=full authMs=${Math.round(tAuth - t0)} dbMs=${Math.round(tEnd - tAuth)} totalMs=${Math.round(tEnd - t0)} count=${filtered?.length ?? 0}`,
+  );
   return { threads: filtered, serverTime: new Date().toISOString() };
 });

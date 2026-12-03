@@ -246,17 +246,22 @@ export async function broadcast(
  */
 export async function batchPublish(
   items: Array<{ channel: string; data: unknown }>,
+  opts: PublishOptions = {},
 ): Promise<void> {
   if (items.length === 0) return;
   if (items.length === 1) {
-    await publish(items[0].channel, items[0].data);
+    await publish(items[0].channel, items[0].data, opts);
     return;
   }
-  await apiCall("batch", {
-    commands: items.map((item) => ({
-      publish: { channel: item.channel, data: item.data },
-    })),
-  });
+  await apiCall(
+    "batch",
+    {
+      commands: items.map((item) => ({
+        publish: { channel: item.channel, data: item.data },
+      })),
+    },
+    opts,
+  );
 }
 
 // ─── Presence ──────────────────────────────────────────────────────────────────

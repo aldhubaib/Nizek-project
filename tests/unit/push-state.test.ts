@@ -36,19 +36,19 @@ function input(over: Partial<PushViewInput>): PushViewInput {
 }
 
 describe("S2 — fresh install", () => {
-  it("iOS Safari tab: install steps, gated, no dead button", () => {
+  it("iOS Safari tab: install steps, not gated, no dead button", () => {
     const view = derivePushView(input({ support: pushFailure("needs-install"), standalone: false }));
     expect(view).toBe("install");
-    expect(shouldGate(view, PROD)).toBe(true);
+    expect(shouldGate(view, PROD)).toBe(false);
     expect(describeView(view, "ios", null)?.actionLabel).toBeNull();
   });
 
-  it("iOS Chrome tab: open-in-Safari steps, gated, no dead button", () => {
+  it("iOS Chrome tab: open-in-Safari steps, not gated, no dead button", () => {
     const view = derivePushView(
       input({ support: pushFailure("needs-safari-install"), standalone: false }),
     );
     expect(view).toBe("safari-install");
-    expect(shouldGate(view, PROD)).toBe(true);
+    expect(shouldGate(view, PROD)).toBe(false);
     const g = describeView(view, "ios", null);
     expect(g?.actionLabel).toBeNull();
     expect(g?.steps.join(" ")).toMatch(/Safari/);
@@ -198,10 +198,10 @@ describe("gate policy", () => {
     expect(shouldPrompt("prompt", { production: false })).toBe(false);
   });
 
-  it("blocks only what a tap cannot fix: denied and iOS not installed", () => {
+  it("blocks only denied permission; a phone browser is not gated", () => {
     expect(shouldGate("denied", PROD)).toBe(true);
-    expect(shouldGate("install", PROD)).toBe(true);
-    expect(shouldGate("safari-install", PROD)).toBe(true);
+    expect(shouldGate("install", PROD)).toBe(false);
+    expect(shouldGate("safari-install", PROD)).toBe(false);
     for (const v of ["prompt", "pre-prompt", "repair-failed"] as const) {
       expect(shouldGate(v, PROD)).toBe(false);
       expect(shouldPrompt(v, PROD)).toBe(true);

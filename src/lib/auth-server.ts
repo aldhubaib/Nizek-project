@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { applyPendingInvite, logPendingInviteError } from "@/lib/pending-invite";
 import { joinDisplayName } from "@/lib/display-name";
 import { localDevLoginPlugin } from "@/lib/local-dev-login-plugin";
+import { panelHandoffPlugin } from "@/lib/panel-handoff-plugin";
 import { trustedMobileSchemes } from "@/lib/mobile/scheme";
 
 // The React Native app (./mobile) signs in through the same Google OAuth
@@ -34,6 +35,10 @@ export const auth = betterAuth({
     modelName: "AuthSession",
     expiresIn: 60 * 60 * 24 * 365, // 1 year
     updateAge: 60 * 60 * 24, // refresh daily
+    cookieCache: {
+      enabled: true,
+      maxAge: 5 * 60, // 5 min signed cookie cache avoids DB session lookup on every request
+    },
   },
 
   socialProviders: {
@@ -156,7 +161,7 @@ export const auth = betterAuth({
 
   // `expo()` must come before `nextCookies()`: it rewrites the OAuth callback
   // into an app deep link and hands the session cookie to the app.
-  plugins: [localDevLoginPlugin(), expo(), nextCookies()],
+  plugins: [localDevLoginPlugin(), panelHandoffPlugin(), expo(), nextCookies()],
 });
 
 export type Session = typeof auth.$Infer.Session;

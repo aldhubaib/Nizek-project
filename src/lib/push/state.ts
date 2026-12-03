@@ -67,19 +67,21 @@ export function derivePushView(input: PushViewInput): PushView {
 }
 
 /**
- * Whether the full-screen gate must block the app. Only the states a button
- * on our side cannot fix: permission blocked at the OS, or an iPhone that has
- * not installed the app (push needs the home-screen install). Driven by the
+ * Whether the full-screen gate must block the app. Only `denied`: permission
+ * blocked at the OS on an installed home-screen app. A phone Safari tab
+ * (`install` / `safari-install`) is allowed through — chat push lives in the
+ * native app, and notes, sprints, and tasks still live here. Driven by the
  * view, so the gate can never be hidden by a stuck "checking" flag, and never
  * shown while the runtime is still doing its job (verifying/repairing).
  */
 export function shouldGate(view: PushView, opts: { production: boolean }): boolean {
   if (!opts.production) return false;
   switch (view) {
-    case "install":
-    case "safari-install":
     case "denied":
       return true;
+    case "install":
+    case "safari-install":
+      return false;
     case "pre-prompt":
     case "prompt":
     case "repair-failed":

@@ -1986,7 +1986,7 @@ model MessageReaction {
   emoji     String
   createdAt DateTime @default(now())
 
-  @@unique([messageId, memberId, emoji])
+  @@unique([messageId, memberId])
   @@index([messageId])
 }
 

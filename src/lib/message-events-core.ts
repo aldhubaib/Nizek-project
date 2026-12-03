@@ -55,10 +55,41 @@ export type MessageEventFanOut = {
   asBot?: boolean;
 };
 
+/**
+ * Inbox line for a reaction. The worker sends one payload per recipient so
+ * "You" and a 1:1's nameless "Reacted" stay personal. Unread is not bumped.
+ */
+export type ReactionInboxJob = {
+  threadId: string;
+  projectId: string | null;
+  taskId: string | null;
+  conversationId: string | null;
+  kind: "client" | "direct" | "project";
+  oneToOne: boolean;
+  actorId: string;
+  actorName: string;
+  emoji: string;
+  /** Already quoted, or "an attachment". */
+  excerpt: string;
+  lastAt: string;
+  recipientIds: string[];
+  /**
+   * Set when a message is newer than every remaining reaction. The inbox
+   * goes back to that message instead of a reaction sentence.
+   */
+  fallback: {
+    lastMessage: string;
+    lastAuthor: string;
+    authorId: string;
+    lastAt: string;
+  } | null;
+};
+
 export type MessageEventPayload = {
   v: 1;
   publishes: MessageEventPublish[];
   fanOut?: MessageEventFanOut;
+  reactionInbox?: ReactionInboxJob;
 };
 
 export type MessageEventJob = { eventId: string };
@@ -211,7 +242,59 @@ export function parseMessageEventPayload(raw: unknown): MessageEventPayload | nu
       asBot: f.asBot === true ? true : undefined,
     };
   }
-  return { v: 1, publishes, fanOut };
+  const reactionInbox = parseReactionInbox((p as { reactionInbox?: unknown }).reactionInbox);
+  return reactionInbox ? { v: 1, publishes, fanOut, reactionInbox } : { v: 1, publishes, fanOut };
+}
+
+function parseReactionInbox(raw: unknown): ReactionInboxJob | undefined {
+  if (raw == null) return undefined;
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Partial<ReactionInboxJob>;
+  if (
+    typeof r.threadId !== "string" ||
+    typeof r.actorId !== "string" ||
+    typeof r.emoji !== "string" ||
+    typeof r.excerpt !== "string" ||
+    typeof r.lastAt !== "string" ||
+    !isStringArray(r.recipientIds) ||
+    (r.kind !== "client" && r.kind !== "direct" && r.kind !== "project")
+  ) {
+    return undefined;
+  }
+  let fallback: ReactionInboxJob["fallback"] = null;
+  if (r.fallback != null) {
+    if (typeof r.fallback !== "object") return undefined;
+    const f = r.fallback as Partial<NonNullable<ReactionInboxJob["fallback"]>>;
+    if (
+      typeof f.lastMessage !== "string" ||
+      typeof f.lastAuthor !== "string" ||
+      typeof f.authorId !== "string" ||
+      typeof f.lastAt !== "string"
+    ) {
+      return undefined;
+    }
+    fallback = {
+      lastMessage: f.lastMessage,
+      lastAuthor: f.lastAuthor,
+      authorId: f.authorId,
+      lastAt: f.lastAt,
+    };
+  }
+  return {
+    threadId: r.threadId,
+    projectId: typeof r.projectId === "string" ? r.projectId : null,
+    taskId: typeof r.taskId === "string" ? r.taskId : null,
+    conversationId: typeof r.conversationId === "string" ? r.conversationId : null,
+    kind: r.kind,
+    oneToOne: r.oneToOne === true,
+    actorId: r.actorId,
+    actorName: typeof r.actorName === "string" ? r.actorName : "Someone",
+    emoji: r.emoji,
+    excerpt: r.excerpt,
+    lastAt: r.lastAt,
+    recipientIds: r.recipientIds,
+    fallback,
+  };
 }
 
 /** Health summary of the outbox for /health and the admin page. */

@@ -58,6 +58,9 @@ export async function isClientAccount(userId: string): Promise<boolean> {
   return Boolean(onClientsTeam);
 }
 
+const CLIENT_ROLE_TTL_MS = 60_000;
+const clientAccountCache = new Map<string, { value: boolean; at: number }>();
+
 /**
  * Clients are chat-only. If their system role drifted but they still sit on a
  * client project seat, treat them as CLIENT so view-as matches a real login.
@@ -66,7 +69,21 @@ export async function withEffectiveClientRole<T extends { id: string; systemRole
   user: T,
 ): Promise<T> {
   if (user.systemRole === "CLIENT" || user.systemRole === "ADMIN") return user;
-  if (await isClientAccount(user.id)) {
+  const now = Date.now();
+  const cached = clientAccountCache.get(user.id);
+  let isClient: boolean;
+  if (cached && now - cached.at < CLIENT_ROLE_TTL_MS) {
+    isClient = cached.value;
+  } else {
+    isClient = await isClientAccount(user.id);
+    clientAccountCache.set(user.id, { value: isClient, at: now });
+    if (clientAccountCache.size > 500) {
+      for (const [k, entry] of clientAccountCache) {
+        if (now - entry.at >= CLIENT_ROLE_TTL_MS) clientAccountCache.delete(k);
+      }
+    }
+  }
+  if (isClient) {
     return { ...user, systemRole: "CLIENT" };
   }
   return user;

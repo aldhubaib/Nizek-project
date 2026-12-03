@@ -74,11 +74,13 @@ export default defineRailway((ctx) => {
 
   const webUrl = prod ? `https://${PRODUCTION.web}` : `https://${STAGING.web}`;
   const centrifugoWs = `wss://${prod ? PRODUCTION.centrifugo : STAGING.centrifugo}/connection/websocket`;
+  const dbRegion = prod ? "us-west2" : "europe-west4";
+  const region = prod ? "us-west2" : "europe-west4-drams3a";
 
   // ---------------------------------------------------------------- databases
 
   // Centrifugo's engine (pub/sub + presence + history).
-  const redisRealtime = redis("Redis", { region: "us-west2" });
+  const redisRealtime = redis("Redis", { region });
   redisRealtime.deploy = {
     startCommand:
       '/bin/sh -c "rm -rf $RAILWAY_VOLUME_MOUNT_PATH/lost+found/ && exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save 60 1 --dir $RAILWAY_VOLUME_MOUNT_PATH"',
@@ -86,14 +88,14 @@ export default defineRailway((ctx) => {
   redisRealtime.networking = { privateNetworkEndpoint: "redis" };
 
   // The app's Redis: BullMQ push queue and caches (web + worker).
-  const redisQueue = redis("Redis-FBd5", { region: "us-west2" });
+  const redisQueue = redis("Redis-FBd5", { region });
   redisQueue.deploy = {
     startCommand:
       '/bin/sh -c "rm -rf $RAILWAY_VOLUME_MOUNT_PATH/lost+found/ && exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save 60 1 --dir $RAILWAY_VOLUME_MOUNT_PATH"',
   };
   redisQueue.networking = { privateNetworkEndpoint: "redis-fbd5" };
 
-  const db = postgres("Postgres", { region: "us-west2" });
+  const db = postgres("Postgres", { region: dbRegion });
   // The TCP proxy gives DATABASE_PUBLIC_URL, used by scripts/pull-live-db.sh
   // (read only) and scripts/load-staging-db.sh.
   db.networking = { privateNetworkEndpoint: "postgres", tcpProxies: { "5432": {} } };
@@ -106,19 +108,19 @@ export default defineRailway((ctx) => {
   const redisRealtimeVolume = volume("redis-volume", {
     alerts: volumeAlerts,
     allowOnlineResize: true,
-    region: "us-west2",
+    region,
     sizeMB: volumeSizeMB,
   });
   const redisQueueVolume = volume("redis-volume-MBV4", {
     alerts: volumeAlerts,
     allowOnlineResize: true,
-    region: "us-west2",
+    region,
     sizeMB: volumeSizeMB,
   });
   const postgresVolume = volume("postgres-volume", {
     alerts: volumeAlerts,
     allowOnlineResize: true,
-    region: "us-west2",
+    region,
     sizeMB: volumeSizeMB,
   });
 
@@ -143,7 +145,7 @@ export default defineRailway((ctx) => {
     // Stateless app (JWT sessions, Centrifugo is its own service, per-replica
     // TTL caches), so it scales out safely. Each replica opens up to
     // PG_POOL_MAX (default 10) DB connections.
-    replicas: { "us-west2": prod ? 2 : 1 },
+    replicas: { [region]: prod ? 2 : 1 },
     // Restart policy: Railway's default ON_FAILURE (it never stores the default
     // type, so naming it here would show up as a permanent diff in `plan`).
     deploy: { restartPolicyMaxRetries: 5 },
@@ -201,7 +203,7 @@ export default defineRailway((ctx) => {
   // `railway up`, not from GitHub; it changes rarely. See docs/staging.md.
   const centrifugo = service("Centrifugo", {
     build: { builder: "RAILPACK", buildEnvironment: "V3" },
-    replicas: { "us-west2": 1 },
+    replicas: { [region]: 1 },
     networking: { privateNetworkEndpoint: "centrifugo" },
     env: {
       PORT: "8000",
@@ -221,7 +223,7 @@ export default defineRailway((ctx) => {
     // start-worker.sh applies pending Prisma migrations, then boots the BullMQ
     // worker. Jobs carry deterministic ids, so two replicas never double-send.
     start: "./start-worker.sh",
-    replicas: { "us-west2": prod ? 2 : 1 },
+    replicas: { [region]: prod ? 2 : 1 },
     // Restart policy: Railway's default (ON_FAILURE, 10 retries), see above.
     networking: { privateNetworkEndpoint: "push-worker" },
     env: {
@@ -253,7 +255,7 @@ export default defineRailway((ctx) => {
     codeFile: "functions/deadline-reminders-cron.ts",
     source: image("ghcr.io/railwayapp/function-bun:1.4.4"),
     build: { builder: "RAILPACK", buildEnvironment: "V3" },
-    replicas: { "us-west2": 1 },
+    replicas: { [region]: 1 },
     deploy: { cronSchedule: "0 3 * * *", restartPolicyType: "NEVER" },
     env: {
       CRON_URL: `${webUrl}/api/cron/deadline-reminders`,

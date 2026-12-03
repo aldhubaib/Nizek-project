@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { getThreadMessages, sendMessage } from "@/actions/messages";
+import { requireUser } from "@/lib/auth";
 import { mobileRoute, parseThreadId, readJson, unwrap } from "@/lib/mobile/route";
 
 export const runtime = "nodejs";
@@ -28,6 +29,9 @@ type SendBody = {
 
 /** POST { body, clientMessageId?, replyToId?, attachments? } → the created message. */
 export const POST = mobileRoute<Params>(async (req: NextRequest, { threadId }) => {
+  const t0 = performance.now();
+  await requireUser();
+  const tAuth = performance.now();
   const input = await readJson<SendBody>(req);
   const target = parseThreadId(threadId);
   const attachments = Array.isArray(input.attachments)
@@ -51,6 +55,10 @@ export const POST = mobileRoute<Params>(async (req: NextRequest, { threadId }) =
       replyToId: input.replyToId ?? undefined,
       attachments,
     }),
+  );
+  const tEnd = performance.now();
+  console.info(
+    `[mobile-timing] route=POST/messages thread=${threadId} authMs=${Math.round(tAuth - t0)} dbMs=${Math.round(tEnd - tAuth)} totalMs=${Math.round(tEnd - t0)} attachments=${attachments.length}`,
   );
   return { message };
 });
