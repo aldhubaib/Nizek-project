@@ -2,6 +2,12 @@ import { useCallback, useEffect, useRef } from "react";
 import { AppState } from "react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import {
+  loadInboxSyncCursor,
+  loadInboxThreads,
+  saveInboxSyncCursor,
+  saveInboxThreads,
+} from "@/lib/local-store";
 import type { InboxThread, UserEvent } from "@/lib/types";
 import { nextSyncCursor } from "@/lib/thread-sync";
 import { useChannel, useRealtime, userChannel } from "@/realtime/centrifugo";
@@ -42,14 +48,25 @@ export function useInbox() {
 
   const query = useQuery({
     queryKey: INBOX_QUERY_KEY,
+    initialData: () => {
+      const cached = loadInboxThreads();
+      return cached.length > 0 ? sortThreads(cached) : undefined;
+    },
+    initialDataUpdatedAt: 0,
     queryFn: async () => {
       const res = await api.inbox();
-      syncCursorRef.current = nextSyncCursor(res.serverTime);
-      return sortThreads(res.threads ?? []);
+      const cursor = nextSyncCursor(res.serverTime);
+      syncCursorRef.current = cursor;
+      saveInboxSyncCursor(cursor);
+      const sorted = sortThreads(res.threads ?? []);
+      saveInboxThreads(sorted);
+      return sorted;
     },
   });
 
-  const syncCursorRef = useRef<string>(nextSyncCursor(new Date().toISOString(), 60_000));
+  const syncCursorRef = useRef<string>(
+    loadInboxSyncCursor() ?? nextSyncCursor(new Date().toISOString(), 60_000),
+  );
   const syncingRef = useRef(false);
 
   const syncChanges = useCallback(async () => {
@@ -57,8 +74,14 @@ export function useInbox() {
     syncingRef.current = true;
     try {
       const res = await api.inboxChanges(syncCursorRef.current);
-      syncCursorRef.current = nextSyncCursor(res.serverTime);
-      if (res.threads) queryClient.setQueryData(INBOX_QUERY_KEY, sortThreads(res.threads));
+      const cursor = nextSyncCursor(res.serverTime);
+      syncCursorRef.current = cursor;
+      saveInboxSyncCursor(cursor);
+      if (res.threads) {
+        const sorted = sortThreads(res.threads);
+        saveInboxThreads(sorted);
+        queryClient.setQueryData(INBOX_QUERY_KEY, sorted);
+      }
     } catch {
       // Best effort — the next open or realtime event reconciles.
     } finally {
@@ -82,7 +105,12 @@ export function useInbox() {
 
   const patch = useCallback(
     (fn: (threads: InboxThread[]) => InboxThread[]) => {
-      queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) => (prev ? fn(prev) : prev));
+      queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) => {
+        if (!prev) return prev;
+        const next = fn(prev);
+        saveInboxThreads(next);
+        return next;
+      });
     },
     [queryClient],
   );
@@ -150,7 +178,9 @@ export function useInbox() {
         );
       }
     },
-    () => void syncChanges(),
+    ({ recovered }) => {
+      if (!recovered) void syncChanges();
+    },
   );
 
   /** Instant: the pill disappears the moment the user opens the chat. */

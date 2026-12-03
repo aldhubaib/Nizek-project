@@ -15,6 +15,7 @@ import { cardPreview, fmtTaskNumber, isVideoAttachment } from "./cards";
 import { isVoiceAttachment } from "@/features/voice/VoiceMessage";
 import { formatVoiceClock } from "@/features/voice/waveform";
 import type { HeldBubble, WindowFrame } from "./held-message";
+import { useUploadProgress } from "./upload-progress";
 
 /**
  * Vertical gap under a bubble that continues the same person.
@@ -80,6 +81,7 @@ export const MessageBubble = memo(function MessageBubble({
   forceExpanded = false,
 }: BubbleProps) {
   const hasText = m.body.trim().length > 0;
+  const uploadProgress = useUploadProgress(outgoing && receipt === "pending" ? m.id : null);
   const imageOnly = !hasText && m.attachments.length > 0 && m.attachments.every((a) => a.isImage || isVideoAttachment(a));
   const { width: screenW } = useWindowDimensions();
   // Bubble cap (82%, or 78% with group avatar gutter) inside the row's padding,
@@ -248,6 +250,9 @@ export const MessageBubble = memo(function MessageBubble({
         <View pointerEvents="none" style={[styles.meta, imageOnly && styles.metaOverlay]}>
           {m.important ? <Ionicons name="star" size={11} color={colors.bubbleMeta} /> : null}
           {m.edited ? <Text style={styles.metaText}>edited</Text> : null}
+          {uploadProgress !== null ? (
+            <Text style={styles.metaText}>{`${Math.round(uploadProgress * 100)}%`}</Text>
+          ) : null}
           <Text style={styles.metaText}>{formatBubbleTime(m.createdAt)}</Text>
           {outgoing && receipt ? <Ticks state={receipt} size={15} /> : null}
         </View>

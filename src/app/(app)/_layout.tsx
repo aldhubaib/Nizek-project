@@ -1,10 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Redirect, Stack } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { authClient, notifyUnauthorized, onClearSessionCache } from "@/lib/auth-client";
 import { resolveCentrifugoWs } from "@/lib/config";
 import { ApiError } from "@/lib/api";
-import { clearAllOutboxes } from "@/features/thread/outbox-store";
+import { clearLocalStore, loadCachedMe, saveCachedMe } from "@/lib/local-store";
+import type { Me } from "@/lib/types";
 import { colors } from "@/theme";
 import { MeProvider, useMeQuery } from "@/features/session/me";
 import { RealtimeProvider } from "@/realtime/centrifugo";
@@ -15,17 +16,27 @@ import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { View } from "react-native";
 
 /**
- * Everything behind sign-in. Waits for the Better Auth session, then for
- * `/api/mobile/me` (the panel's view of the user), then mounts realtime.
+ * Everything behind sign-in. If we have a cached `Me` in SQLite, mount the
+ * shell and inbox on frame 1 while validating the Better Auth session and
+ * `/api/mobile/me` in the background. A 401 / revoked session wipes local
+ * storage and redirects to `/sign-in`.
  */
 export default function AppLayout() {
+  const [cachedMe, setCachedMe] = useState<Me | null>(() => loadCachedMe());
   const { data: session, isPending } = authClient.useSession();
   const queryClient = useQueryClient();
-  const me = useMeQuery(Boolean(session?.user));
+  const me = useMeQuery(Boolean(session?.user) || Boolean(cachedMe));
+
+  useEffect(() => {
+    if (me.data) {
+      saveCachedMe(me.data);
+    }
+  }, [me.data]);
 
   useEffect(() => {
     onClearSessionCache(() => {
-      clearAllOutboxes();
+      clearLocalStore();
+      setCachedMe(null);
       queryClient.clear();
     });
     return () => onClearSessionCache(null);
@@ -45,16 +56,17 @@ export default function AppLayout() {
   useEffect(() => {
     if (isPending) return;
     if (!session?.user) {
-      clearAllOutboxes();
+      clearLocalStore();
       queryClient.clear();
     }
   }, [isPending, session?.user, queryClient]);
 
-  if (isPending) return <Splash />;
-  if (!session?.user) return <Redirect href="/sign-in" />;
+  const activeMe = me.data ?? cachedMe;
 
-  if (me.isPending) return <Splash />;
-  if (me.isError || !me.data) {
+  if (!activeMe) {
+    if (isPending) return <Splash />;
+    if (!session?.user) return <Redirect href="/sign-in" />;
+    if (me.isPending) return <Splash />;
     return (
       <View style={{ flex: 1, backgroundColor: colors.screen }}>
         <EmptyState
@@ -68,11 +80,13 @@ export default function AppLayout() {
     );
   }
 
-  const wsUrl = resolveCentrifugoWs(me.data.realtime.wsUrl);
+  if (!isPending && !session?.user) return <Redirect href="/sign-in" />;
+
+  const wsUrl = resolveCentrifugoWs(activeMe.realtime.wsUrl);
 
   return (
-    <MeProvider me={me.data}>
-      <RealtimeProvider wsUrl={wsUrl} memberId={me.data.user.id}>
+    <MeProvider me={activeMe}>
+      <RealtimeProvider wsUrl={wsUrl} memberId={activeMe.user.id}>
         <PushProvider>
           <VoicePlaybackProvider>
             <Stack

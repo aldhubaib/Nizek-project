@@ -233,6 +233,13 @@ export const api = {
       body: { deviceId, threadKey },
       signal,
     }),
+
+  /** Presigned PUT URL for direct phone-to-R2 uploads. */
+  presignUpload: (body: { filename: string; contentType: string; size: number }) =>
+    request<{ uploadUrl: string; url: string; key: string }>("/api/upload/presign", {
+      method: "POST",
+      body,
+    }),
 };
 
 export type UploadedFile = {
@@ -242,56 +249,78 @@ export type UploadedFile = {
   mimeType: string | null;
 };
 
+const DIRECT_UPLOAD_TIMEOUT_MS = 120_000;
+
+function putBytesWithProgress(
+  uploadUrl: string,
+  bytes: Uint8Array,
+  contentType: string,
+  onProgress?: (ratio: number) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", uploadUrl);
+    xhr.timeout = DIRECT_UPLOAD_TIMEOUT_MS;
+    xhr.setRequestHeader("Content-Type", contentType);
+    if (onProgress && xhr.upload) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress(ev.loaded / ev.total);
+        }
+      };
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(1);
+        resolve();
+      } else {
+        reject(new ApiError(xhr.status, `Upload failed (${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => reject(new ApiError(0, "Upload failed: network error."));
+    xhr.ontimeout = () => reject(new ApiError(0, "Upload timed out. Check your connection."));
+    xhr.send(bytes);
+  });
+}
+
 /**
- * Uploads one file through the panel's `/api/upload` (same route the web
- * composer uses as a fallback; 100 MB limit). Returns what `send` needs.
+ * Uploads one file directly from the phone to Cloudflare R2 using a presigned
+ * PUT URL (same route the web composer uses), avoiding Node buffering in Oregon.
  */
-export async function uploadFile(file: {
-  uri: string;
-  name: string;
-  mimeType: string | null;
-}): Promise<UploadedFile> {
+export async function uploadFile(
+  file: {
+    uri: string;
+    name: string;
+    mimeType: string | null;
+    size?: number | null;
+  },
+  onProgress?: (ratio: number) => void,
+): Promise<UploadedFile> {
   const localFile = new File(file.uri);
   // A missing local file makes fetch fail exactly like a dead network, so
   // check it first and say which one it is.
   if (file.uri.startsWith("file://") && !localFile.exists) {
     throw new ApiError(0, `${file.name} is no longer on this phone. Attach it again.`);
   }
-  const cookie = await sessionCookie();
-  const form = new FormData();
-  // Expo SDK 58's fetch serializes FormData parts with `bytes()` (like
-  // `expo-file-system`'s File) and rejects the legacy RN `{ uri }` object.
-  form.append(
-    "file",
-    {
-      name: file.name,
-      type: file.mimeType ?? (localFile.type || "application/octet-stream"),
-      bytes: () => localFile.bytes(),
-    } as unknown as Blob,
-  );
+  const contentType = file.mimeType ?? (localFile.type || "application/octet-stream");
+  const bytes = await localFile.bytes();
+  const fileSize = bytes.byteLength || file.size || 0;
 
-  let res: Response;
-  try {
-    res = await fetch(`${API_URL}/api/upload`, {
-      method: "POST",
-      headers: cookie ? { Cookie: cookie } : undefined,
-      body: form,
-      credentials: "omit",
-    });
-  } catch (err) {
-    const reason = err instanceof Error && err.message ? ` (${err.message})` : "";
-    console.warn(`[upload] ${API_URL}/api/upload failed for ${file.uri}${reason}`);
-    throw new ApiError(0, `Upload failed: can't reach ${API_URL}${reason}.`);
-  }
-  const data = (await res.json().catch(() => ({}))) as Partial<UploadedFile> & { error?: string };
-  if (!res.ok || !data.url) {
-    console.warn(`[upload] ${API_URL}/api/upload -> ${res.status} ${data.error ?? ""}`);
-    throw new ApiError(res.status, `Upload failed (${res.status}): ${data.error ?? "server error"}`);
-  }
+  onProgress?.(0.05);
+  const { uploadUrl, url } = await api.presignUpload({
+    filename: file.name,
+    contentType,
+    size: fileSize,
+  });
+
+  await putBytesWithProgress(uploadUrl, bytes, contentType, (r) => {
+    onProgress?.(0.05 + r * 0.95);
+  });
+
   return {
-    url: data.url,
-    filename: data.filename ?? file.name,
-    fileSize: data.fileSize ?? 0,
-    mimeType: data.mimeType ?? file.mimeType,
+    url,
+    filename: file.name,
+    fileSize,
+    mimeType: contentType,
   };
 }

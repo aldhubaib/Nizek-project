@@ -293,6 +293,8 @@ export type ThreadChanges = {
   deletedIds: string[];
   serverTime: string;
   truncated: boolean;
+  peerReads?: Record<string, string>;
+  peerDeliveries?: Record<string, string>;
 };
 
 /** What `POST …/messages` returns (the panel's MessageDTO). */

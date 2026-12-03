@@ -3,7 +3,15 @@ import { AppState } from "react-native";
 import * as Crypto from "expo-crypto";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, uploadFile } from "@/lib/api";
-import { loadThreadOutbox, saveThreadOutbox } from "./outbox-store";
+import {
+  deleteThreadMessages,
+  loadThreadSnapshot,
+  saveThreadSnapshot,
+  updateThreadMeta,
+  upsertThreadMessages,
+} from "@/lib/local-store";
+import { loadThreadOutboxSync, saveThreadOutbox } from "./outbox-store";
+import { setUploadProgress } from "./upload-progress";
 import type {
   Attachment,
   AttachmentInput,
@@ -113,23 +121,34 @@ export function useThread(threadId: string, focusMessageId?: string) {
   const memberId = rt?.memberId ?? "";
   const queryClient = useQueryClient();
 
-  const [meta, setMeta] = useState<ThreadMeta | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
+  const initialSnap = useMemo(
+    () => (focusMessageId ? null : loadThreadSnapshot(threadId)),
+    [threadId, focusMessageId],
+  );
+
+  const [meta, setMeta] = useState<ThreadMeta | null>(() => initialSnap?.meta ?? null);
+  const metaRef = useRef<ThreadMeta | null>(initialSnap?.meta ?? null);
+  useEffect(() => {
+    metaRef.current = meta;
+  }, [meta]);
+  const [messages, setMessages] = useState<Message[]>(() => initialSnap?.messages ?? []);
   // Latest messages for callbacks that must not re-subscribe on every change.
-  const messagesRef = useRef<Message[]>([]);
+  const messagesRef = useRef<Message[]>(initialSnap?.messages ?? []);
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
-  const [hasMore, setHasMore] = useState(false);
+  const [hasMore, setHasMore] = useState(() => initialSnap?.hasMore ?? false);
   const anchoredRef = useRef(false);
   const [anchored, setAnchored] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialSnap);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [peerReads, setPeerReads] = useState<PeerReads>({});
-  const [peerDeliveries, setPeerDeliveries] = useState<PeerReads>({});
-  const [outbox, setOutbox] = useState<OutboxItem[]>([]);
-  const outboxRef = useRef<OutboxItem[]>([]);
+  const [peerReads, setPeerReads] = useState<PeerReads>(() => initialSnap?.meta.peerReads ?? {});
+  const [peerDeliveries, setPeerDeliveries] = useState<PeerReads>(
+    () => initialSnap?.meta.peerDeliveries ?? initialSnap?.meta.peerReads ?? {},
+  );
+  const [outbox, setOutbox] = useState<OutboxItem[]>(() => loadThreadOutboxSync(threadId));
+  const outboxRef = useRef<OutboxItem[]>(outbox);
   const updateOutbox = useCallback(
     (updater: (prev: OutboxItem[]) => OutboxItem[]) => {
       const next = updater(outboxRef.current);
@@ -139,28 +158,13 @@ export function useThread(threadId: string, focusMessageId?: string) {
     },
     [threadId],
   );
-  useEffect(() => {
-    let cancelled = false;
-    void loadThreadOutbox(threadId).then((saved) => {
-      if (cancelled || saved.length === 0) return;
-      const merged = [
-        ...saved.filter((s) => !outboxRef.current.some((o) => o.localId === s.localId)),
-        ...outboxRef.current,
-      ];
-      outboxRef.current = merged;
-      setOutbox(merged);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [threadId]);
   // Maps a confirmed server message id back to the outbox localId it started
   // as, so the list updates that bubble in place instead of unmounting it.
   const [rowKeys, setRowKeys] = useState<Record<string, string>>({});
   /** Frozen at open so the "N unread messages" chip does not jump around. */
   const [unreadMarker, setUnreadMarker] = useState<{ firstId: string; count: number } | null>(null);
   const [newBelow, setNewBelow] = useState(0);
-  const [mentionIds, setMentionIds] = useState<string[]>([]);
+  const [mentionIds, setMentionIds] = useState<string[]>(() => initialSnap?.mentionIds ?? []);
 
   // ── Initial load ───────────────────────────────────────────────────────────
   // Only touches state after the network round-trip, so it is safe to kick off
@@ -171,6 +175,8 @@ export function useThread(threadId: string, focusMessageId?: string) {
     api.thread(threadId, around).then(
       (res) => {
         if (seq !== loadSeq.current) return;
+        metaRef.current = res.meta;
+        messagesRef.current = res.page.messages;
         setMeta(res.meta);
         setPeerReads(res.meta.peerReads ?? {});
         setPeerDeliveries(res.meta.peerDeliveries ?? res.meta.peerReads ?? {});
@@ -184,6 +190,15 @@ export function useThread(threadId: string, focusMessageId?: string) {
         setMentionIds(res.page.mentionIds ?? []);
         setError(null);
         setLoading(false);
+        if (!around) {
+          saveThreadSnapshot(threadId, {
+            meta: res.meta,
+            messages: res.page.messages,
+            hasMore: res.page.hasMore,
+            syncCursor: threadSyncCursor(res.page.messages),
+            mentionIds: res.page.mentionIds ?? [],
+          });
+        }
       },
       (e: unknown) => {
         if (seq !== loadSeq.current) return;
@@ -192,10 +207,6 @@ export function useThread(threadId: string, focusMessageId?: string) {
       },
     );
   }, [threadId, memberId]);
-
-  useEffect(() => {
-    load(focusMessageId);
-  }, [load, focusMessageId]);
 
   /** "Try again" from the error state. */
   const reload = useCallback(() => {
@@ -232,6 +243,10 @@ export function useThread(threadId: string, focusMessageId?: string) {
       const page = await api.olderMessages(threadId, oldest.id);
       setMessages((prev) => mergeThreadMessages(prev, page.messages));
       setHasMore(page.hasMore);
+      upsertThreadMessages(threadId, page.messages);
+      if (metaRef.current) {
+        updateThreadMeta(threadId, metaRef.current, { hasMore: page.hasMore });
+      }
     } catch {
       // Keep hasMore so a later scroll retries.
     } finally {
@@ -242,9 +257,9 @@ export function useThread(threadId: string, focusMessageId?: string) {
   // ── Catch-up after a gap ───────────────────────────────────────────────────
   const refreshingRef = useRef(false);
   const pendingRefreshRef = useRef(false);
-  const applyPeerMeta = useCallback((meta: ThreadMeta) => {
-    setPeerReads(meta.peerReads ?? {});
-    setPeerDeliveries(meta.peerDeliveries ?? meta.peerReads ?? {});
+  const applyPeerMeta = useCallback((nextMeta: ThreadMeta) => {
+    setPeerReads(nextMeta.peerReads ?? {});
+    setPeerDeliveries(nextMeta.peerDeliveries ?? nextMeta.peerReads ?? {});
   }, []);
   const refreshLatest = useCallback(async () => {
     if (refreshingRef.current) {
@@ -263,17 +278,43 @@ export function useThread(threadId: string, focusMessageId?: string) {
             const changes = await api.threadChanges(threadId, since);
             if (!changes.truncated) {
               setMessages((prev) => applyThreadChanges(prev, changes));
+              upsertThreadMessages(threadId, changes.messages, changes.serverTime);
+              deleteThreadMessages(threadId, changes.deletedIds);
+              if (changes.peerReads) setPeerReads(changes.peerReads);
+              if (changes.peerDeliveries || changes.peerReads) {
+                setPeerDeliveries(changes.peerDeliveries ?? changes.peerReads ?? {});
+              }
+              if (metaRef.current && (changes.peerReads || changes.peerDeliveries)) {
+                const updatedMeta: ThreadMeta = {
+                  ...metaRef.current,
+                  ...(changes.peerReads ? { peerReads: changes.peerReads } : {}),
+                  ...(changes.peerDeliveries ? { peerDeliveries: changes.peerDeliveries } : {}),
+                };
+                metaRef.current = updatedMeta;
+                setMeta(updatedMeta);
+                updateThreadMeta(threadId, updatedMeta, { syncCursor: changes.serverTime });
+              }
             }
             replace = changes.truncated;
           }
-          // Truncated/empty → replace the window. Always refresh peer receipts
-          // from thread meta so ticks stay fresh after a background gap.
-          const res = await api.thread(threadId);
-          setMeta(res.meta);
-          applyPeerMeta(res.meta);
+          // Only reload the full thread when we had no cursor or the delta was
+          // truncated; otherwise `/changes` already updated messages + receipts.
           if (replace) {
-            setMessages(replaceThreadMessages(res.page.messages));
+            const res = await api.thread(threadId);
+            const nextMsgs = replaceThreadMessages(res.page.messages);
+            metaRef.current = res.meta;
+            messagesRef.current = nextMsgs;
+            setMeta(res.meta);
+            applyPeerMeta(res.meta);
+            setMessages(nextMsgs);
             setHasMore(res.page.hasMore);
+            saveThreadSnapshot(threadId, {
+              meta: res.meta,
+              messages: nextMsgs,
+              hasMore: res.page.hasMore,
+              syncCursor: threadSyncCursor(nextMsgs),
+              mentionIds: res.page.mentionIds ?? [],
+            });
           }
         } catch {
           // Best effort — the next event or foreground resumes it.
@@ -283,6 +324,15 @@ export function useThread(threadId: string, focusMessageId?: string) {
       refreshingRef.current = false;
     }
   }, [threadId, applyPeerMeta]);
+
+  useEffect(() => {
+    if (!focusMessageId && metaRef.current) {
+      // Already painted from SQLite on frame 1 — catch up via `/changes`.
+      void refreshLatest();
+      return;
+    }
+    load(focusMessageId);
+  }, [load, focusMessageId, refreshLatest]);
 
   // ── Read state ─────────────────────────────────────────────────────────────
   const markRead = useCallback(() => {
@@ -338,11 +388,12 @@ export function useThread(threadId: string, focusMessageId?: string) {
       }
       setRowKeys((prev) => (prev[m.id] === localId ? prev : { ...prev, [m.id]: localId }));
       setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+      upsertThreadMessages(threadId, [m], m.updatedAt ?? m.createdAt);
       updateOutbox((prev) =>
         prev.some((o) => o.localId === localId) ? prev.filter((o) => o.localId !== localId) : prev,
       );
     },
-    [updateOutbox],
+    [threadId, updateOutbox],
   );
 
   // ── Live events ────────────────────────────────────────────────────────────
@@ -373,21 +424,31 @@ export function useThread(threadId: string, focusMessageId?: string) {
           }
           messagesRef.current = [...messagesRef.current, m];
           setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+          upsertThreadMessages(threadId, [m], m.updatedAt ?? m.createdAt);
           break;
         }
         case "message.updated":
           setMessages((prev) =>
-            prev.map((x) =>
-              x.id === ev.messageId ? { ...x, body: ev.body, updatedAt: ev.updatedAt, edited: ev.edited } : x,
-            ),
+            prev.map((x) => {
+              if (x.id !== ev.messageId) return x;
+              const next = { ...x, body: ev.body, updatedAt: ev.updatedAt, edited: ev.edited };
+              upsertThreadMessages(threadId, [next], ev.updatedAt);
+              return next;
+            }),
           );
           break;
         case "message.deleted":
           setMessages((prev) => prev.filter((x) => x.id !== ev.messageId));
+          deleteThreadMessages(threadId, [ev.messageId]);
           break;
         case "reaction.updated":
           setMessages((prev) =>
-            prev.map((x) => (x.id === ev.messageId ? { ...x, reactions: ev.reactions ?? [] } : x)),
+            prev.map((x) => {
+              if (x.id !== ev.messageId) return x;
+              const next = { ...x, reactions: ev.reactions ?? [] };
+              upsertThreadMessages(threadId, [next]);
+              return next;
+            }),
           );
           break;
         case "thread.read":
@@ -405,7 +466,9 @@ export function useThread(threadId: string, focusMessageId?: string) {
           break;
       }
     },
-    () => void refreshLatest(),
+    ({ recovered }) => {
+      if (!recovered) void refreshLatest();
+    },
   );
 
   const sendTyping = useCallback(() => api.typing(threadId), [threadId]);
@@ -433,18 +496,31 @@ export function useThread(threadId: string, focusMessageId?: string) {
     async (item: OutboxItem) => {
       try {
         let attachments = item.uploadedAttachments;
-        if (!attachments) {
-          attachments = [];
-          for (const f of item.files) {
-            const up = await uploadFile({ uri: f.uri, name: f.name, mimeType: f.mimeType });
-            attachments.push({
-              filename: up.filename,
-              url: up.url,
-              fileSize: up.fileSize,
-              mimeType: up.mimeType,
-              ...(f.durationMs != null ? { durationMs: f.durationMs, waveform: f.waveform ?? null } : {}),
-            });
-          }
+        if (!attachments && item.files.length > 0) {
+          const perFile = new Array<number>(item.files.length).fill(0);
+          const emitProgress = () => {
+            const sum = perFile.reduce((a, b) => a + b, 0);
+            setUploadProgress(item.localId, sum / item.files.length);
+          };
+          emitProgress();
+          attachments = await Promise.all(
+            item.files.map(async (f, idx) => {
+              const up = await uploadFile(
+                { uri: f.uri, name: f.name, mimeType: f.mimeType, size: f.size },
+                (ratio) => {
+                  perFile[idx] = ratio;
+                  emitProgress();
+                },
+              );
+              return {
+                filename: up.filename,
+                url: up.url,
+                fileSize: up.fileSize,
+                mimeType: up.mimeType,
+                ...(f.durationMs != null ? { durationMs: f.durationMs, waveform: f.waveform ?? null } : {}),
+              };
+            }),
+          );
           if (attachments.length > 0) {
             const uploaded = attachments;
             updateOutbox((prev) =>
@@ -456,7 +532,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
           body: item.rawBody,
           clientMessageId: item.localId,
           replyToId: item.replyToId,
-          attachments,
+          attachments: attachments ?? [],
         });
         const m = fromSent(res.message);
         settleOutbox(m, item.localId);
@@ -470,6 +546,8 @@ export function useThread(threadId: string, focusMessageId?: string) {
         updateOutbox((prev) =>
           prev.map((o) => (o.localId === item.localId ? { ...o, status: "failed", error: msg } : o)),
         );
+      } finally {
+        setUploadProgress(item.localId, null);
       }
     },
     [threadId, load, settleOutbox, updateOutbox],
@@ -525,24 +603,30 @@ export function useThread(threadId: string, focusMessageId?: string) {
     try {
       const res = await api.editMessage(messageId, trimmed);
       setMessages((prev) =>
-        prev.map((m) => (m.id === messageId ? { ...m, body: res.body, updatedAt: res.updatedAt, edited: true } : m)),
+        prev.map((m) => {
+          if (m.id !== messageId) return m;
+          const next = { ...m, body: res.body, updatedAt: res.updatedAt, edited: true };
+          upsertThreadMessages(threadId, [next], res.updatedAt);
+          return next;
+        }),
       );
     } catch (e) {
       if (before) setMessages((prev) => prev.map((m) => (m.id === messageId ? before : m)));
       throw e;
     }
-  }, []);
+  }, [threadId]);
 
   const remove = useCallback(async (messageId: string, scope: "me" | "everyone") => {
     const removed = messagesRef.current.find((m) => m.id === messageId);
     setMessages((prev) => prev.filter((m) => m.id !== messageId));
     try {
       await api.deleteMessage(messageId, scope);
+      deleteThreadMessages(threadId, [messageId]);
     } catch (e) {
       if (removed) setMessages((prev) => reinsertMessage(prev, removed));
       throw e;
     }
-  }, []);
+  }, [threadId]);
 
   const react = useCallback(
     async (messageId: string, emoji: string) => {
@@ -577,12 +661,19 @@ export function useThread(threadId: string, focusMessageId?: string) {
       setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions: toggle(m.reactions) } : m)));
       try {
         const res = await api.react(messageId, emoji);
-        setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions: res.reactions } : m)));
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== messageId) return m;
+            const next = { ...m, reactions: res.reactions };
+            upsertThreadMessages(threadId, [next]);
+            return next;
+          }),
+        );
       } catch {
         setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions: toggle(m.reactions) } : m)));
       }
     },
-    [memberId, bumpInboxPreview, meta],
+    [threadId, memberId, bumpInboxPreview, meta],
   );
 
   const toggleImportant = useCallback(
@@ -590,13 +681,20 @@ export function useThread(threadId: string, focusMessageId?: string) {
       setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, important: !m.important } : m)));
       try {
         const res = await api.toggleImportant(messageId);
-        setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, important: res.important } : m)));
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== messageId) return m;
+            const next = { ...m, important: res.important };
+            upsertThreadMessages(threadId, [next]);
+            return next;
+          }),
+        );
         void queryClient.invalidateQueries({ queryKey: ["important"] });
       } catch {
         setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, important: !m.important } : m)));
       }
     },
-    [queryClient],
+    [threadId, queryClient],
   );
 
   const byId = useMemo(() => {

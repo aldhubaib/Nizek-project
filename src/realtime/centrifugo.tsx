@@ -195,9 +195,15 @@ export function RealtimeProvider({
         } catch {}
       });
     });
-    // Every subscribe (first and recovery) asks screens to catch up. Centrifugo
-    // replays what it still has; `/changes` covers the rest.
+    // Only fire catch-up on reconnects (not the initial subscribe, which runs
+    // right alongside the screen's initial load). Centrifugo sets `recovered`
+    // when it already replayed every missed publication on the socket.
+    let subscribedOnce = false;
     sub.on("subscribed", (ctx) => {
+      if (!subscribedOnce) {
+        subscribedOnce = true;
+        return;
+      }
       reconnectHandlers.forEach((h) => {
         try {
           h({ recovered: Boolean(ctx.recovered) });

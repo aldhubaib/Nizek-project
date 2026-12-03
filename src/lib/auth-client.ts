@@ -30,9 +30,19 @@ export type SessionUser = {
   image?: string | null;
 };
 
+let cachedCookie: string | null = null;
+
+/** Drop the in-memory cookie copy whenever auth state changes. */
+export function invalidateSessionCookieCache(): void {
+  cachedCookie = null;
+}
+
 /** The `Cookie` header value for our own API calls (empty when signed out). */
 export async function sessionCookie(): Promise<string> {
-  return (await authClient.getCookie()) ?? "";
+  if (cachedCookie !== null) return cachedCookie;
+  const cookie = (await authClient.getCookie()) ?? "";
+  if (cookie) cachedCookie = cookie;
+  return cookie;
 }
 
 /**
@@ -50,6 +60,7 @@ export async function signInWithGoogle(): Promise<{ ok: boolean; error?: string 
     return { ok: false, error: result.error.message ?? "Sign-in failed" };
   }
   const session = await authClient.getSession();
+  invalidateSessionCookieCache();
   return { ok: Boolean(session.data?.user) };
 }
 
@@ -89,6 +100,7 @@ export async function signOut(): Promise<void> {
     } catch {
       // The server session may already be gone; local state is cleared either way.
     }
+    invalidateSessionCookieCache();
     try {
       // App shell registers outbox wipe + React Query clear here.
       clearSessionCache?.();
