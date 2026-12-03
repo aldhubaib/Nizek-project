@@ -407,9 +407,11 @@ async function resolveThreadUnreadCursor(
 
   const cursorThreadId = input.conversationId
     ? `conv-${input.conversationId}`
-    : input.projectId && !input.taskId
-      ? `project-${input.projectId}`
-      : null;
+    : input.taskId
+      ? `task-${input.taskId}`
+      : input.projectId
+        ? `project-${input.projectId}`
+        : null;
   if (cursorThreadId) {
     const cursor = await prisma.chatReadCursor.findUnique({
       where: {
@@ -731,9 +733,14 @@ export async function getThreadMessages(input: {
       target,
       ...newer.slice(0, THREAD_PAGE_SIZE),
     ];
-    const messages = await toThreadMessages(user, page, scope);
-    const unread = await resolveThreadUnreadCursor(user.id, input, where);
-    const mentionIds = await unreadMentionIds(user.id, where, unread.lastReadAt);
+    const [messages, unread] = await Promise.all([
+      toThreadMessages(user, page, scope),
+      resolveThreadUnreadCursor(user.id, input, where),
+    ]);
+    const mentionIds =
+      unread.lastReadAt && unread.unreadCount === 0
+        ? []
+        : await unreadMentionIds(user.id, where, unread.lastReadAt);
     return {
       messages,
       hasMore,
@@ -755,14 +762,16 @@ export async function getThreadMessages(input: {
 
   const hasMore = rows.length > THREAD_PAGE_SIZE;
   const page = rows.slice(0, THREAD_PAGE_SIZE).reverse();
-  const messages = await toThreadMessages(user, page, scope);
-
-  const unread = input.cursorId
-    ? { lastReadAt: null, unreadCount: 0 }
-    : await resolveThreadUnreadCursor(user.id, input, where);
-  const mentionIds = input.cursorId
-    ? []
-    : await unreadMentionIds(user.id, where, unread.lastReadAt);
+  const [messages, unread] = await Promise.all([
+    toThreadMessages(user, page, scope),
+    input.cursorId
+      ? Promise.resolve({ lastReadAt: null as string | null, unreadCount: 0 })
+      : resolveThreadUnreadCursor(user.id, input, where),
+  ]);
+  const mentionIds =
+    input.cursorId || (unread.lastReadAt && unread.unreadCount === 0)
+      ? []
+      : await unreadMentionIds(user.id, where, unread.lastReadAt);
 
   return {
     messages,
@@ -1169,6 +1178,18 @@ export async function sendMessage(
           projectId: true,
           participants: { select: { memberId: true } },
           project: { select: { name: true, logoUrl: true, clientChatEnabled: true } },
+          noteCommentThread: {
+            select: {
+              id: true,
+              note: { select: { projectId: true, title: true } },
+            },
+          },
+          taskHighlightThread: {
+            select: {
+              id: true,
+              task: { select: { projectId: true, title: true } },
+            },
+          },
         },
       });
       if (!convoMeta) throw new Error("Conversation not found");
@@ -1216,13 +1237,7 @@ export async function sendMessage(
         taskId = null;
         projectId = null;
 
-        const noteThread = await prisma.noteCommentThread.findUnique({
-          where: { conversationId },
-          select: {
-            id: true,
-            note: { select: { projectId: true, title: true } },
-          },
-        });
+        const noteThread = convoMeta.noteCommentThread;
         if (noteThread) {
           noteCommentThreadId = noteThread.id;
           mentionProjectId = noteThread.note.projectId;
@@ -1246,13 +1261,7 @@ export async function sendMessage(
             });
           }
         } else {
-          const taskThread = await prisma.taskHighlightThread.findUnique({
-            where: { conversationId },
-            select: {
-              id: true,
-              task: { select: { projectId: true, title: true } },
-            },
-          });
+          const taskThread = convoMeta.taskHighlightThread;
           if (taskThread) {
             taskHighlightThreadId = taskThread.id;
             mentionProjectId = taskThread.task.projectId;
@@ -1665,9 +1674,9 @@ export async function sendMessage(
 
     const { dto, event } = txResult;
 
-    // After commit. If Redis is down this logs and returns; the worker's
-    // 20s sweep picks the row up as soon as the queue is reachable again.
-    await dispatchMessageEvents([event]);
+    // After commit. Fire-and-forget so a slow Redis never stalls the HTTP send
+    // tick; the outbox row is already committed and the worker sweeps every 20s.
+    void dispatchMessageEvents([event]);
 
     return dto;
   });
@@ -1819,9 +1828,11 @@ export async function markThreadRead(target: {
 
   const inboxThreadId = target.conversationId
     ? `conv-${target.conversationId}`
-    : target.projectId && !target.taskId
-      ? `project-${target.projectId}`
-      : null;
+    : target.taskId
+      ? `task-${target.taskId}`
+      : target.projectId
+        ? `project-${target.projectId}`
+        : null;
   if (inboxThreadId) {
     await prisma.chatReadCursor.upsert({
       where: {
@@ -2264,7 +2275,7 @@ export async function toggleReaction(
       });
       return { reactions, event };
     });
-    await dispatchMessageEvents([event]);
+    void dispatchMessageEvents([event]);
 
     return { messageId, reactions };
   });

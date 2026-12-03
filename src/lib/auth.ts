@@ -20,6 +20,9 @@ export const getSession = cache(async () => {
   return session;
 });
 
+const INVITE_CHECK_TTL_MS = 60_000;
+const inviteCheckedAt = new Map<string, number>();
+
 export const getRealUser = cache(async () => {
   const session = await getSession();
   if (!session?.user) return null;
@@ -29,17 +32,27 @@ export const getRealUser = cache(async () => {
   });
   if (!user) return null;
 
-  try {
-    const { userMutated } = await applyPendingInvite(user.id, user.email);
-    if (userMutated) {
-      return prisma.user.findUnique({ where: { id: user.id } });
+  const now = Date.now();
+  const lastCheck = inviteCheckedAt.get(user.id) ?? 0;
+  if (now - lastCheck >= INVITE_CHECK_TTL_MS) {
+    try {
+      const { userMutated } = await applyPendingInvite(user.id, user.email);
+      inviteCheckedAt.set(user.id, now);
+      if (inviteCheckedAt.size > 500) {
+        for (const [k, ts] of inviteCheckedAt) {
+          if (now - ts >= INVITE_CHECK_TTL_MS) inviteCheckedAt.delete(k);
+        }
+      }
+      if (userMutated) {
+        return prisma.user.findUnique({ where: { id: user.id } });
+      }
+    } catch (error) {
+      logPendingInviteError("Reconciliation on session failed; will retry next request", {
+        userId: user.id,
+        email: user.email,
+        error,
+      });
     }
-  } catch (error) {
-    logPendingInviteError("Reconciliation on session failed; will retry next request", {
-      userId: user.id,
-      email: user.email,
-      error,
-    });
   }
 
   return user;
