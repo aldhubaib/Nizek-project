@@ -64,6 +64,7 @@ import {
   sweepMessageEvents,
 } from "./src/lib/message-events-core.js";
 import { broadcast } from "./src/lib/centrifugo.js";
+import { publishReactionInbox } from "./src/lib/reaction-inbox.js";
 import { recordThreadDelivered } from "./src/lib/chat-delivery.js";
 import {
   fanOutMessageSideEffects,
@@ -666,6 +667,10 @@ async function processMessageEvent(eventId: string): Promise<void> {
         skipNotifications: true,
         skipReadCursors: true,
       });
+    }
+
+    if (payload.reactionInbox) {
+      await publishReactionInbox(payload.reactionInbox);
     }
 
     await prisma.messageEvent.update({

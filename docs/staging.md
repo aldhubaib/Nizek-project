@@ -85,15 +85,15 @@ open. New uploads and deletes on staging go to the `nizek-staging` bucket only.
 - The cron function calls the staging URL (`CRON_URL`), so deadline reminders
   on staging only touch staging data (and send no email).
 - `MOBILE_APP_SCHEMES=nizek,nizek-staging`: the staging build of the mobile app
-  (`mobile/`, `npm run ios:staging`, scheme `nizek-staging://`) can sign in
-  here. Production trusts only the real app's `nizek://`.
+  (sibling repo `Nizek-mobile`, scheme `nizek-staging://`) can sign in here.
+  Production trusts only the real app's `nizek://`.
 
 ## The mobile app
 
-The mobile app (`mobile/`, its own repository) talks to whichever panel it is
+The mobile app (sibling repo `Nizek-mobile`) talks to whichever panel it is
 built for. Its staging variant is a second app, "Nizek Staging", that uses this
-environment by default; see `mobile/README.md` → Staging. The app's `staging`
-branch pairs with the panel's `staging` branch the same way.
+environment by default. The app's `staging` branch pairs with the panel's
+`staging` branch the same way.
 
 ## Centrifugo
 

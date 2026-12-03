@@ -1,7 +1,7 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import type { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 import { isImpersonating, requireUser } from "@/lib/auth";
 import { resolveThreadAccess } from "@/lib/chat-auth";
 import { chatPushFields } from "@/lib/chat-push-copy";
@@ -21,7 +21,8 @@ import {
   dispatchMessageEvents,
   writeMessageEvent,
 } from "@/lib/message-events";
-import type { MessageEventPublish } from "@/lib/message-events-core";
+import type { MessageEventPublish, ReactionInboxJob } from "@/lib/message-events-core";
+import { reactionExcerpt, reactionPreviewLine } from "@/lib/reaction-preview";
 import { unreadCountsFor } from "@/lib/notify";
 import { resolveProjectMentionIds } from "@/lib/project-mentions";
 import {
@@ -511,6 +512,8 @@ export type ThreadMessagesPage = {
   lastReadAt: string | null;
   /** Other people's messages after lastReadAt. */
   unreadCount: number;
+  /** Unread messages that @mention this viewer, oldest first. Capped. */
+  mentionIds: string[];
 };
 
 type ThreadWhere = {
@@ -653,6 +656,30 @@ async function toThreadMessages(
   return messages;
 }
 
+const MENTION_JUMP_CAP = 30;
+
+/** Unread messages that @mention this person, oldest first. */
+async function unreadMentionIds(
+  userId: string,
+  where: ThreadWhere,
+  lastReadAt: string | null,
+): Promise<string[]> {
+  const rows = await prisma.message.findMany({
+    where: {
+      ...where,
+      deletedAt: null,
+      authorId: { not: userId },
+      hides: { none: { userId } },
+      mentions: { some: { memberId: userId } },
+      ...(lastReadAt ? { createdAt: { gt: new Date(lastReadAt) } } : {}),
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    take: MENTION_JUMP_CAP,
+    select: { id: true },
+  });
+  return rows.map((row) => row.id);
+}
+
 export async function getThreadMessages(input: {
   taskId?: string | null;
   projectId?: string | null;
@@ -706,12 +733,14 @@ export async function getThreadMessages(input: {
     ];
     const messages = await toThreadMessages(user, page, scope);
     const unread = await resolveThreadUnreadCursor(user.id, input, where);
+    const mentionIds = await unreadMentionIds(user.id, where, unread.lastReadAt);
     return {
       messages,
       hasMore,
       hasMoreNewer,
       lastReadAt: unread.lastReadAt,
       unreadCount: unread.unreadCount,
+      mentionIds,
     };
     }
   }
@@ -731,6 +760,9 @@ export async function getThreadMessages(input: {
   const unread = input.cursorId
     ? { lastReadAt: null, unreadCount: 0 }
     : await resolveThreadUnreadCursor(user.id, input, where);
+  const mentionIds = input.cursorId
+    ? []
+    : await unreadMentionIds(user.id, where, unread.lastReadAt);
 
   return {
     messages,
@@ -738,6 +770,7 @@ export async function getThreadMessages(input: {
     hasMoreNewer: false,
     lastReadAt: unread.lastReadAt,
     unreadCount: unread.unreadCount,
+    mentionIds,
   };
 }
 
@@ -2020,6 +2053,133 @@ export async function editMessage(
 
 // ─── Reactions ────────────────────────────────────────────────────────────────
 
+/**
+ * Inbox payload for whatever is now the latest activity in this message's
+ * thread: the newest reaction, or the newest message when that is newer.
+ */
+async function reactionInboxJob(
+  tx: Prisma.TransactionClient,
+  message: {
+    taskId: string | null;
+    projectId: string | null;
+    conversationId: string | null;
+  },
+): Promise<ReactionInboxJob | null> {
+  if (!message.conversationId && !message.projectId) return null;
+  const scope = message.conversationId
+    ? { conversationId: message.conversationId }
+    : { projectId: message.projectId!, conversationId: null };
+
+  let oneToOne = false;
+  let clientRoom = false;
+  let recipientIds: string[] = [];
+  if (message.conversationId) {
+    const convo = await tx.conversation.findUnique({
+      where: { id: message.conversationId },
+      select: {
+        kind: true,
+        isGroup: true,
+        projectId: true,
+        noteCommentThread: { select: { id: true } },
+        taskHighlightThread: { select: { id: true } },
+        participants: { select: { memberId: true } },
+      },
+    });
+    if (!convo) return null;
+    clientRoom = convo.kind === CLIENT_CONVERSATION_KIND;
+    oneToOne =
+      convo.kind === "direct" &&
+      !convo.isGroup &&
+      !convo.projectId &&
+      !convo.noteCommentThread &&
+      !convo.taskHighlightThread;
+    recipientIds = convo.participants.map((p) => p.memberId);
+  } else {
+    const members = await tx.projectMember.findMany({
+      where: {
+        projectId: message.projectId!,
+        role: { not: "CLIENT" },
+        user: { systemRole: { not: "CLIENT" } },
+        OR: [{ roleId: null }, { projectRole: { isClient: false } }],
+      },
+      select: { userId: true },
+    });
+    recipientIds = members.map((m) => m.userId);
+  }
+  if (recipientIds.length === 0) return null;
+
+  const [latestMessage, latestReaction] = await Promise.all([
+    tx.message.findFirst({
+      where: { ...scope, deletedAt: null },
+      orderBy: { createdAt: "desc" },
+      select: {
+        body: true,
+        kind: true,
+        createdAt: true,
+        author: { select: { id: true, name: true, email: true } },
+      },
+    }),
+    tx.messageReaction.findFirst({
+      where: { message: { ...scope, deletedAt: null } },
+      orderBy: { createdAt: "desc" },
+      select: {
+        emoji: true,
+        createdAt: true,
+        memberId: true,
+        member: { select: { name: true, email: true } },
+        message: { select: { body: true } },
+      },
+    }),
+  ]);
+
+  const threadId = message.conversationId
+    ? `conv-${message.conversationId}`
+    : `project-${message.projectId}`;
+  const kind: ReactionInboxJob["kind"] = clientRoom
+    ? "client"
+    : message.conversationId
+      ? "direct"
+      : "project";
+  const base = {
+    threadId,
+    projectId: message.projectId,
+    taskId: message.taskId,
+    conversationId: message.conversationId,
+    kind,
+    oneToOne,
+    recipientIds,
+  };
+
+  const messageAt = latestMessage?.createdAt.getTime() ?? 0;
+  const reactedAt = latestReaction?.createdAt.getTime() ?? 0;
+  if (latestReaction && reactedAt > messageAt) {
+    return {
+      ...base,
+      actorId: latestReaction.memberId,
+      actorName: latestReaction.member.name ?? latestReaction.member.email,
+      emoji: latestReaction.emoji,
+      excerpt: reactionExcerpt(inboxPreview(latestReaction.message.body)),
+      lastAt: latestReaction.createdAt.toISOString(),
+      fallback: null,
+    };
+  }
+  if (!latestMessage) return null;
+  return {
+    ...base,
+    actorId: latestMessage.author.id,
+    actorName: latestMessage.author.name ?? latestMessage.author.email,
+    emoji: "",
+    excerpt: "",
+    lastAt: latestMessage.createdAt.toISOString(),
+    fallback: {
+      lastMessage: inboxPreview(latestMessage.body),
+      lastAuthor: inboxLastAuthor(latestMessage, { clientRoom }),
+      authorId: latestMessage.author.id,
+      lastAt: latestMessage.createdAt.toISOString(),
+    },
+  };
+}
+
 export async function toggleReaction(
   messageId: string,
   emoji: string,
@@ -2041,14 +2201,21 @@ export async function toggleReaction(
     }
 
     const { reactions, event } = await prisma.$transaction(async (tx) => {
-      const existing = await tx.messageReaction.findUnique({
-        where: {
-          messageId_memberId_emoji: { messageId, memberId: user.id, emoji },
-        },
-        select: { id: true },
+      const existing = await tx.messageReaction.findFirst({
+        where: { messageId, memberId: user.id },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, emoji: true },
       });
-      if (existing) {
-        await tx.messageReaction.delete({ where: { id: existing.id } });
+      if (existing && existing.emoji === emoji) {
+        await tx.messageReaction.deleteMany({ where: { messageId, memberId: user.id } });
+      } else if (existing) {
+        await tx.messageReaction.update({
+          where: { id: existing.id },
+          data: { emoji, createdAt: new Date() },
+        });
+        await tx.messageReaction.deleteMany({
+          where: { messageId, memberId: user.id, id: { not: existing.id } },
+        });
       } else {
         await tx.messageReaction.create({
           data: { messageId, memberId: user.id, emoji },
@@ -2083,6 +2250,7 @@ export async function toggleReaction(
       if (message.projectId) channels.push(projectChannel(message.projectId));
       if (message.conversationId)
         channels.push(conversationChannel(message.conversationId));
+      const reactionInbox = await reactionInboxJob(tx, message);
       const event = await writeMessageEvent(tx, {
         kind: "reaction.updated",
         messageId,
@@ -2091,6 +2259,7 @@ export async function toggleReaction(
           publishes: [
             { channels, data: { type: "reaction.updated", messageId, reactions } },
           ],
+          ...(reactionInbox ? { reactionInbox } : {}),
         },
       });
       return { reactions, event };
@@ -2241,6 +2410,74 @@ export type InboxThread = {
   notifications?: ThreadNotificationLevel;
 };
 
+/** When a reaction is newer than the last message, the row preview becomes that sentence. */
+async function withReactionActivity(userId: string, threads: InboxThread[]): Promise<InboxThread[]> {
+  const convIds = [...new Set(threads.flatMap((t) => (t.conversationId ? [t.conversationId] : [])))];
+  const projectIds = [
+    ...new Set(
+      threads.flatMap((t) => (t.conversationId == null && t.projectId ? [t.projectId] : [])),
+    ),
+  ];
+  if (convIds.length === 0 && projectIds.length === 0) return threads;
+  const convFilter = convIds.length
+    ? Prisma.sql`m."conversationId" IN (${Prisma.join(convIds)})`
+    : Prisma.sql`FALSE`;
+  const projectFilter = projectIds.length
+    ? Prisma.sql`(m."conversationId" IS NULL AND m."projectId" IN (${Prisma.join(projectIds)}))`
+    : Prisma.sql`FALSE`;
+  const rows = await prisma.$queryRaw<
+    Array<{
+      key: string;
+      reactedAt: Date;
+      emoji: string;
+      actorId: string;
+      actorName: string;
+      body: string;
+    }>
+  >`
+    SELECT DISTINCT ON (key)
+      CASE
+        WHEN m."conversationId" IS NOT NULL THEN 'conv-' || m."conversationId"
+        ELSE 'project-' || m."projectId"
+      END AS key,
+      r."createdAt" AS "reactedAt",
+      r.emoji,
+      r."memberId" AS "actorId",
+      COALESCE(u.name, u.email) AS "actorName",
+      m.body
+    FROM "MessageReaction" r
+    JOIN "Message" m ON m.id = r."messageId"
+    JOIN "User" u ON u.id = r."memberId"
+    WHERE m."deletedAt" IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM "MessageHidden" h
+        WHERE h."messageId" = m.id AND h."userId" = ${userId}
+      )
+      AND (${convFilter} OR ${projectFilter})
+    ORDER BY key, r."createdAt" DESC
+  `;
+  const byThread = new Map(rows.map((row) => [row.key, row]));
+  return threads.map((thread) => {
+    const row = byThread.get(thread.id);
+    if (!row) return thread;
+    const reactedAt = new Date(row.reactedAt).getTime();
+    const messageAt = thread.lastAt ? new Date(thread.lastAt).getTime() : 0;
+    if (!(reactedAt > messageAt)) return thread;
+    return {
+      ...thread,
+      lastMessage: reactionPreviewLine({
+        oneToOne: thread.oneToOne === true,
+        actorIsViewer: row.actorId === userId,
+        actorName: row.actorName,
+        emoji: row.emoji,
+        excerpt: reactionExcerpt(inboxPreview(row.body)),
+      }),
+      lastAuthor: "",
+      lastAt: new Date(row.reactedAt).toISOString(),
+    };
+  });
+}
+
 export async function getInboxThreads(): Promise<InboxThread[]> {
   const user = await requireUser();
   const client = isClientUser(user);
@@ -2285,7 +2522,9 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
 
     return finishInbox(
       user.id,
-      conversations.map((c) => {
+      await withReactionActivity(
+        user.id,
+        conversations.map((c) => {
         const last = c.messages[0];
         const name = c.project?.name ?? c.title ?? "Client chat";
         return {
@@ -2307,6 +2546,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
           inactive: c.project ? !getActiveContract(c.project.contracts) : false,
         };
       }),
+      ),
     );
   }
 
@@ -2568,19 +2808,24 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
   const noteConvIds = new Set(noteCommentConversations.map((c) => c.id));
   const uniqueDmThreads = dmThreads.filter((t) => !noteConvIds.has(t.conversationId!));
 
-  const sorted = [
+  const overlaid = await withReactionActivity(user.id, [
+    await buildAnnouncementsThread(user.id, unreadMap),
     ...projectThreads,
     ...clientThreads,
     ...noteCommentThreads,
     ...uniqueDmThreads,
-  ].sort((a, b) => {
-    const ta = a.lastAt ? new Date(a.lastAt).getTime() : 0;
-    const tb = b.lastAt ? new Date(b.lastAt).getTime() : 0;
-    return tb - ta;
-  });
+  ]);
+  const pinned = overlaid.find((t) => t.kind === "announcements");
+  const sorted = overlaid
+    .filter((t) => t.kind !== "announcements")
+    .sort((a, b) => {
+      const ta = a.lastAt ? new Date(a.lastAt).getTime() : 0;
+      const tb = b.lastAt ? new Date(b.lastAt).getTime() : 0;
+      return tb - ta;
+    });
 
   // Pinned: stays first no matter how long since the last announcement.
-  return finishInbox(user.id, [await buildAnnouncementsThread(user.id, unreadMap), ...sorted]);
+  return finishInbox(user.id, pinned ? [pinned, ...sorted] : sorted);
 }
 
 export type InboxChanges = {
