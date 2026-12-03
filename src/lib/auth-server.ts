@@ -35,6 +35,10 @@ export const auth = betterAuth({
     modelName: "AuthSession",
     expiresIn: 60 * 60 * 24 * 365, // 1 year
     updateAge: 60 * 60 * 24, // refresh daily
+    cookieCache: {
+      enabled: true,
+      maxAge: 5 * 60, // 5 min signed cookie cache avoids DB session lookup on every request
+    },
   },
 
   socialProviders: {

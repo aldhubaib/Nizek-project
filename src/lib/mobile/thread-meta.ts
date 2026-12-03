@@ -85,8 +85,10 @@ export type MobileThreadMeta = {
 };
 
 export async function resolveMobileThreadMeta(threadId: string): Promise<MobileThreadMeta> {
-  const meta = await loadMobileThreadMeta(threadId);
-  const setting = await getThreadNotificationLevel(threadId);
+  const [meta, setting] = await Promise.all([
+    loadMobileThreadMeta(threadId),
+    getThreadNotificationLevel(threadId),
+  ]);
   return { ...meta, notifications: setting.level };
 }
 
@@ -415,6 +417,16 @@ function setNewer(map: Record<string, string>, id: string, iso: string) {
   if (!prev || new Date(iso).getTime() > new Date(prev).getTime()) {
     map[id] = iso;
   }
+}
+
+export async function loadThreadPeerCursors(
+  threadId: string,
+  viewerId: string,
+): Promise<{ peerReads: Record<string, string>; peerDeliveries: Record<string, string> }> {
+  const peerReads: Record<string, string> = {};
+  const peerDeliveries: Record<string, string> = {};
+  await loadPeerCursors(threadId, viewerId, peerReads, peerDeliveries);
+  return { peerReads, peerDeliveries };
 }
 
 async function loadPeerCursors(
