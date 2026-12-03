@@ -124,6 +124,37 @@ export default defineRailway((ctx) => {
     sizeMB: volumeSizeMB,
   });
 
+  // Parallel EU databases for production. Old US databases (db, redisRealtime,
+  // redisQueue) stay untouched in us-west2 as a 48-hour rollback safety net.
+  const euResources = [];
+  let activeDb = db;
+  let activeRedisRealtime = redisRealtime;
+  let activeRedisQueue = redisQueue;
+  const appRegion = "europe-west4-drams3a";
+  if (prod) {
+    const dbEu = postgres("Postgres-EU", { region: "europe-west4" });
+    dbEu.networking = { privateNetworkEndpoint: "postgres-eu", tcpProxies: { "5432": {} } };
+
+    const redisRealtimeEu = redis("Redis-EU", { region: "europe-west4-drams3a" });
+    redisRealtimeEu.deploy = {
+      startCommand:
+        '/bin/sh -c "rm -rf $RAILWAY_VOLUME_MOUNT_PATH/lost+found/ && exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save 60 1 --dir $RAILWAY_VOLUME_MOUNT_PATH"',
+    };
+    redisRealtimeEu.networking = { privateNetworkEndpoint: "redis-eu" };
+
+    const redisQueueEu = redis("Redis-Queue-EU", { region: "europe-west4-drams3a" });
+    redisQueueEu.deploy = {
+      startCommand:
+        '/bin/sh -c "rm -rf $RAILWAY_VOLUME_MOUNT_PATH/lost+found/ && exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save 60 1 --dir $RAILWAY_VOLUME_MOUNT_PATH"',
+    };
+    redisQueueEu.networking = { privateNetworkEndpoint: "redis-queue-eu" };
+
+    euResources.push(dbEu, redisRealtimeEu, redisQueueEu);
+    activeDb = dbEu;
+    activeRedisRealtime = redisRealtimeEu;
+    activeRedisQueue = redisQueueEu;
+  }
+
   // ------------------------------------------------------------------- web app
 
   const web = service("Nizek Projects", {
@@ -145,7 +176,7 @@ export default defineRailway((ctx) => {
     // Stateless app (JWT sessions, Centrifugo is its own service, per-replica
     // TTL caches), so it scales out safely. Each replica opens up to
     // PG_POOL_MAX (default 10) DB connections.
-    replicas: { [region]: prod ? 2 : 1 },
+    replicas: { [appRegion]: prod ? 2 : 1 },
     // Restart policy: Railway's default ON_FAILURE (it never stores the default
     // type, so naming it here would show up as a permanent diff in `plan`).
     deploy: { restartPolicyMaxRetries: 5 },
@@ -157,8 +188,8 @@ export default defineRailway((ctx) => {
       NODE_OPTIONS: "--max-old-space-size=2048",
       NEXT_PUBLIC_APP_URL: webUrl,
 
-      DATABASE_URL: db.env.DATABASE_URL,
-      REDIS_URL: redisQueue.env.REDIS_URL,
+      DATABASE_URL: activeDb.env.DATABASE_URL,
+      REDIS_URL: activeRedisQueue.env.REDIS_URL,
 
       // Realtime: browser -> public Centrifugo domain, server -> private network.
       NEXT_PUBLIC_CENTRIFUGO_WS: centrifugoWs,
@@ -203,13 +234,13 @@ export default defineRailway((ctx) => {
   // `railway up`, not from GitHub; it changes rarely. See docs/staging.md.
   const centrifugo = service("Centrifugo", {
     build: { builder: "RAILPACK", buildEnvironment: "V3" },
-    replicas: { [region]: 1 },
+    replicas: { [appRegion]: 1 },
     networking: { privateNetworkEndpoint: "centrifugo" },
     env: {
       PORT: "8000",
       CENTRIFUGO_HTTP_SERVER_PORT: "8000",
       CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: `${webUrl} http://localhost:3000`,
-      CENTRIFUGO_ENGINE_REDIS_ADDRESS: redisRealtime.env.REDIS_URL,
+      CENTRIFUGO_ENGINE_REDIS_ADDRESS: activeRedisRealtime.env.REDIS_URL,
       CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: preserve(),
       CENTRIFUGO_HTTP_API_KEY: preserve(),
     },
@@ -223,7 +254,7 @@ export default defineRailway((ctx) => {
     // start-worker.sh applies pending Prisma migrations, then boots the BullMQ
     // worker. Jobs carry deterministic ids, so two replicas never double-send.
     start: "./start-worker.sh",
-    replicas: { [region]: prod ? 2 : 1 },
+    replicas: { [appRegion]: prod ? 2 : 1 },
     // Restart policy: Railway's default (ON_FAILURE, 10 retries), see above.
     networking: { privateNetworkEndpoint: "push-worker" },
     env: {
@@ -232,8 +263,8 @@ export default defineRailway((ctx) => {
       RAILWAY_DOCKERFILE_PATH: "Dockerfile.worker",
       NEXT_PUBLIC_APP_URL: webUrl,
 
-      DATABASE_URL: db.env.DATABASE_URL,
-      REDIS_URL: redisQueue.env.REDIS_URL,
+      DATABASE_URL: activeDb.env.DATABASE_URL,
+      REDIS_URL: activeRedisQueue.env.REDIS_URL,
 
       // The worker does the live chat broadcasts (message-events queue).
       // src/lib/centrifugo.ts treats Centrifugo as "not configured" unless all
@@ -255,7 +286,7 @@ export default defineRailway((ctx) => {
     codeFile: "functions/deadline-reminders-cron.ts",
     source: image("ghcr.io/railwayapp/function-bun:1.4.4"),
     build: { builder: "RAILPACK", buildEnvironment: "V3" },
-    replicas: { [region]: 1 },
+    replicas: { [appRegion]: 1 },
     deploy: { cronSchedule: "0 3 * * *", restartPolicyType: "NEVER" },
     env: {
       CRON_URL: `${webUrl}/api/cron/deadline-reminders`,
@@ -279,6 +310,7 @@ export default defineRailway((ctx) => {
       worker,
       centrifugo,
       deadlineReminders,
+      ...euResources,
     ],
   });
 });
