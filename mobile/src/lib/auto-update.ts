@@ -1,9 +1,18 @@
 import { useEffect, useRef } from "react";
 import { AppState, type AppStateStatus } from "react-native";
-import * as Updates from "expo-updates";
+import type * as UpdatesModule from "expo-updates";
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const RELOAD_AFTER_BACKGROUND_MS = 60 * 1000;
+
+function loadUpdates(): typeof UpdatesModule | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require("expo-updates") as typeof UpdatesModule;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Silently checks for and downloads EAS OTA updates on launch and when returning
@@ -18,7 +27,9 @@ export function useAutoUpdate(): void {
   const backgroundedAtRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (__DEV__ || !Updates.isEnabled) return;
+    if (__DEV__) return;
+    const Updates = loadUpdates();
+    if (!Updates?.isEnabled) return;
 
     const checkAndFetch = async () => {
       const now = Date.now();
