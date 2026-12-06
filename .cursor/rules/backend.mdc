@@ -1,0 +1,31 @@
+---
+description: Backend invariants for server actions, API routes, Prisma, auth/RBAC, realtime, and the BullMQ worker.
+globs: src/actions/**/*.ts, src/app/api/**/*.ts, src/lib/**/*.ts, prisma/**/*, worker.ts, collab-server.ts
+alwaysApply: false
+---
+
+# Backend & Server Conventions
+
+## Auth, RBAC & Impersonation (`src/lib/auth.ts`)
+
+- Authenticate via `requireUser()`, `requireStaffUser()`, `requireProjectMember(projectId)`, or `requireProjectRole(projectId, roles)`.
+- **Server actions are directly callable by any signed-in user.** "No client UI calls this" is not authorization. Any action that returns staff rosters, internal projects, or internal discussion must enforce `requireStaffUser()` (or `requireProjectMember` / role checks).
+- **Impersonation guard:** `requireUser()` resolves to the impersonated user during admin "view as". Any action that writes user-side state (read cursors, notification read flags, push token registrations) must check `await isImpersonating()` first so an admin viewing as another user does not silently mutate their state.
+- **Mobile API parity:** Routes under `src/app/api/mobile/*` are thin JSON adapters over the same server actions in `src/actions/*` so web and mobile permissions and behavior never drift.
+
+## Database & Migrations (`prisma/`, `src/lib/prisma.ts`)
+
+- Prisma 7 with `@prisma/adapter-pg` and generated client at `@/generated/prisma/client`. Always import the singleton `prisma` from `@/lib/prisma`.
+- Create schema changes with `npm run db:migrate:dev`. Never add ad-hoc DDL; deploys apply migrations via `prisma/migrate.mjs` before switching traffic.
+- Do not change the `PG_POOL_MAX` / connection keepalive behavior in `src/lib/prisma.ts` without considering multi-replica connection limits.
+
+## Realtime, Outbox & Worker (`worker.ts`, `src/lib/push/`)
+
+- `worker.ts` runs as a separate Railway service (`Push Worker`) on its own event loop using `tsconfig.worker.json` (which stubs `server-only`).
+- **Transactional outboxes:** write `MessageEvent` rows in the same Prisma transaction as message mutations (`message-events` queue handles Centrifugo broadcast + unread/inbox fan-out), and enqueue push deliveries via `PushOutbox` (`push-notifications` queue handles both web push in `src/lib/push/delivery.ts` and Expo push in `src/lib/push/expo-delivery.ts`). Never block an HTTP request or server action on external push delivery.
+- **Worker-safe modules:** modules imported by `worker.ts` (such as `*-core.ts`, `src/lib/push/*`, `src/lib/inbox-unread.ts`, `src/lib/message-fanout.ts`) must not import Next.js request-bound APIs (`next/headers`, `next/cache`).
+
+## Testing
+
+- Put pure domain logic, state transitions, and payload builders in pure modules (e.g. `*-core.ts` in `src/lib/`) with Vitest unit tests in `tests/unit/` so behavior is tested without requiring a live Postgres/Redis instance.
+- Run `npx tsc --noEmit` and `npm test` after backend changes.

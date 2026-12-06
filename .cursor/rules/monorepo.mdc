@@ -1,0 +1,35 @@
+---
+description: Monorepo layout, git workflow, isolation guardrails, and verification commands for Nizek (web panel + Expo mobile app).
+alwaysApply: true
+---
+
+# Nizek Monorepo
+
+This repository contains both the **Nizek web panel** (Next.js, at the repo root) and the **Nizek mobile app** (Expo / React Native, in `mobile/`).
+
+## Layout & Scoped Rules
+
+- **Web panel (live):** `src/app/(dashboard)/`, `src/components/`, `src/app/globals.css` → `.cursor/rules/design-system.mdc`.
+- **Web panel (new `/next` UI):** `src/next-ui/`, `src/app/(next)/` → `.cursor/rules/next-ui.mdc`.
+- **Backend / server / worker:** `src/actions/`, `src/app/api/`, `src/lib/`, `prisma/`, `worker.ts`, `collab-server.ts`, `centrifugo/` → `.cursor/rules/backend.mdc`.
+- **Mobile app (iOS & Android):** `mobile/` (`mobile/src/`, `mobile/app.json`, `mobile/eas.json`) → `.cursor/rules/mobile.mdc` and `mobile/AGENTS.md`.
+
+## Git & Deployment Workflow
+
+- **Feature work:** always branch off `staging` and open PRs into `staging`. Never open feature PRs directly into `main`.
+- **Web / worker production:** `staging` → `main` PR (Railway deploys `main` to `panel.nizek.com` and `staging` to `nizek-staging.up.railway.app`).
+- **Mobile production:** triggered from the terminal via `cd mobile && npm run deploy:prod` (EAS Workflow `mobile/.eas/workflows/deploy-to-production.yml`). Confirm with the user before triggering.
+
+## Monorepo Isolation Guardrails
+
+- **Do not hoist `mobile/` into root `node_modules`.** `mobile/` is a self-contained Expo app with its own `mobile/package.json` and `mobile/package-lock.json` (root and mobile pin different React/TypeScript/tooling versions). Never add npm workspaces or install mobile dependencies at the root.
+- **Keep `"platforms": ["ios", "android"]` pinned in `mobile/app.json`.** Without it, `expo/config` auto-detects root `node_modules/react-dom` as `"web"`, which changes native fingerprints and breaks silent OTA updates.
+- **Keep `watchPatterns: ["**", "!/mobile/**"]` in `.railway/railway.ts`** on both `Nizek Projects` and `Push Worker` so mobile-only commits do not trigger Railway web or worker redeploys.
+- **Keep `mobile/` (and `.worktrees/`) excluded** from root `tsconfig.json`, `eslint.config.mjs`, and `.dockerignore`.
+
+## Verification & CI Parity
+
+`.github/workflows/ci.yml` runs `quality` (web), `mobile-quality` (mobile), and Playwright `e2e`. Run the matching local checks before opening a PR:
+
+- **Web / backend (from repo root):** `npm run lint`, `npx tsc --noEmit`, `npm test` (Vitest). For end-to-end UI verification, use `.cursor/skills/verify-nizek/SKILL.md` (`npm run local`).
+- **Mobile app (from repo root):** `npm run mobile:lint`, `npm run mobile:typecheck`, `npm run mobile:test`, `npm run mobile:start:staging` (Metro on port 8082).

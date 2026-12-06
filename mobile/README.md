@@ -1,8 +1,7 @@
 # Nizek Mobile
 
 The Nizek chat system on a phone, with the look and feel of WhatsApp for iOS (dark mode only).
-Built with Expo (React Native) and Expo Router. It talks to the same server as the web panel
-(the sibling repo `Nizek-project`), so the people, chats and messages are the same everywhere.
+Built with Expo (React Native) and Expo Router in `mobile/` of the Nizek monorepo. It talks to the same server as the web panel at the repo root, so the people, chats and messages are the same everywhere.
 
 ## What it does
 
@@ -147,15 +146,19 @@ the panel while the app is in the background.
 
 ### Scripts
 
+Run from `mobile/` (or use `npm run mobile:lint`, `npm run mobile:typecheck`, `npm run mobile:test`, `npm run mobile:start:staging` from the repo root):
+
 ```bash
 npm run typecheck   # tsc --noEmit
 npm run lint        # eslint
+npm test            # vitest run
 npm run doctor      # expo-doctor
+npm run deploy:prod # trigger EAS production workflow
 ```
 
 ## How it fits with the panel
 
-The server side of this app lives in the sibling repo `Nizek-project`:
+The server side of this app lives at the root of this same repository:
 
 - `src/lib/auth-server.ts` – Better Auth gained the Expo plugin and trusts `nizek://` (and
   `exp://` in development) as a callback origin. Sign-in rules are unchanged: Google only, and

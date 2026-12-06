@@ -1,7 +1,7 @@
 ---
-description: Complete design system — type, spacing, color, radius, icons, z-index, touch targets, safe-area, density
-globs: src/**/*.{tsx,css}
-alwaysApply: true
+description: Complete design system for the live web panel — type, spacing, color, radius, icons, z-index, touch targets, safe-area, density
+globs: src/app/(dashboard)/**/*.{tsx,css}, src/components/**/*.{tsx,css}, src/app/globals.css
+alwaysApply: false
 ---
 
 # Design system
