@@ -1,6 +1,7 @@
 ---
-description: New Nizek frontend lives in next-ui and /next. Do not mix it with the live panel.
-alwaysApply: true
+description: New Nizek frontend lives in src/next-ui and src/app/(next). Do not mix it with the live panel or mobile.
+globs: src/next-ui/**/*, src/app/(next)/**/*
+alwaysApply: false
 ---
 
 # New frontend (`next-ui`)

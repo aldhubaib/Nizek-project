@@ -55,7 +55,7 @@ case "$role" in
     exec node --env-file=.env ./node_modules/.bin/tsx collab-server.ts
     ;;
   mobile)
-    cd ../Nizek-mobile
+    cd mobile
     # Sends Nizek Staging at the local panel instead of Railway. Port 3001 is the
     # panel; 3000 is another app. A phone cannot use localhost, so publish the
     # Mac's LAN address. The Simulator can reach that address too.

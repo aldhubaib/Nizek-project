@@ -165,6 +165,7 @@ export default defineRailway((ctx) => {
       // Builds, stamps sw.js, copies static + public into the standalone output
       // and fails the build if /sw.js would 404.
       buildCommand: "sh scripts/railway-build.sh",
+      watchPatterns: ["**", "!/mobile/**"],
     },
     // Migrations run once per deploy, before the new version takes traffic.
     // The Postgres private network is only reachable at run time, so this
@@ -250,7 +251,12 @@ export default defineRailway((ctx) => {
 
   const worker = service("Push Worker", {
     source: source(),
-    build: { builder: "DOCKERFILE", buildEnvironment: "V3", dockerfilePath: "Dockerfile.worker" },
+    build: {
+      builder: "DOCKERFILE",
+      buildEnvironment: "V3",
+      dockerfilePath: "Dockerfile.worker",
+      watchPatterns: ["**", "!/mobile/**"],
+    },
     // start-worker.sh applies pending Prisma migrations, then boots the BullMQ
     // worker. Jobs carry deterministic ids, so two replicas never double-send.
     start: "./start-worker.sh",
