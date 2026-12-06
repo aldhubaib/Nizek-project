@@ -27,7 +27,11 @@
     "db:migrate:dev": "prisma migrate dev",
     "db:pull-live": "bash scripts/pull-live-db.sh",
     "analyze": "ANALYZE=true npm run build",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "mobile:start:staging": "npm --prefix mobile run start:staging",
+    "mobile:lint": "npm --prefix mobile run lint",
+    "mobile:typecheck": "npm --prefix mobile run typecheck",
+    "mobile:test": "npm --prefix mobile run test"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1057.0",

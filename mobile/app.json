@@ -4,6 +4,7 @@
     "slug": "nizekos",
     "version": "1.0.1",
     "scheme": "nizek",
+    "platforms": ["ios", "android"],
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",

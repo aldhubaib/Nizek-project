@@ -1,0 +1,10 @@
+.git
+.next
+.local
+.worktrees
+node_modules
+mobile
+test-results
+playwright-report
+coverage
+dump.rdb

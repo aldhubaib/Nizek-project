@@ -32,3 +32,35 @@ vi.mock("expo-secure-store", () => ({
   setItemAsync: vi.fn(async () => undefined),
   deleteItemAsync: vi.fn(async () => undefined),
 }));
+
+vi.mock("expo-file-system", () => ({
+  File: class {},
+  Directory: class {},
+  Paths: { cache: { uri: "file:///cache" }, document: { uri: "file:///doc" } },
+}));
+
+vi.mock("expo-sqlite", () => ({
+  openDatabaseSync: vi.fn(() => ({
+    execSync: vi.fn(),
+    runSync: vi.fn(),
+    getFirstSync: vi.fn(() => null),
+    getAllSync: vi.fn(() => []),
+  })),
+}));
+
+vi.mock("expo-modules-core", () => ({
+  EventEmitter: class {},
+  NativeModule: class {},
+  requireNativeModule: vi.fn(() => ({})),
+  requireOptionalNativeModule: vi.fn(() => null),
+}));
+
+vi.mock("expo-linking", () => ({
+  createURL: vi.fn((p: string) => `nizek://${p}`),
+  openURL: vi.fn(),
+  addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+}));
+
+vi.mock("@better-auth/expo/client", () => ({
+  expoClient: vi.fn(() => ({ id: "expo", getActions: () => ({}) })),
+}));
