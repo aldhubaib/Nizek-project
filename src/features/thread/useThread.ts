@@ -15,7 +15,6 @@ import { setUploadProgress } from "./upload-progress";
 import type {
   Attachment,
   AttachmentInput,
-  InboxThread,
   Message,
   ReactionSummary,
   SentMessage,
@@ -33,7 +32,7 @@ import {
 } from "@/lib/thread-sync";
 import { encodeMentions, type Mentionable } from "@/lib/mentions";
 import { useChannel, useRealtime, useTyping } from "@/realtime/centrifugo";
-import { INBOX_QUERY_KEY, sortThreads } from "@/features/inbox/useInbox";
+import { noteLocalRead, patchInboxCache, sortThreads } from "@/features/inbox/useInbox";
 import { reactionExcerpt, reactionPreviewLine } from "@/lib/reaction-preview";
 import { useActiveThreadHeartbeat } from "@/features/push/useActiveThreadHeartbeat";
 
@@ -335,19 +334,22 @@ export function useThread(threadId: string, focusMessageId?: string) {
   }, [load, focusMessageId, refreshLatest]);
 
   // ── Read state ─────────────────────────────────────────────────────────────
+  const clearLocalInboxUnread = useCallback(() => {
+    noteLocalRead(threadId);
+    patchInboxCache(queryClient, (prev) =>
+      prev.map((t) =>
+        t.id === threadId && (t.unread > 0 || t.markedUnread || t.mentionUnread)
+          ? { ...t, unread: 0, markedUnread: false, mentionUnread: false }
+          : t,
+      ),
+    );
+  }, [threadId, queryClient]);
+
   const markRead = useCallback(() => {
     if (AppState.currentState !== "active") return;
-    queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) =>
-      prev
-        ? prev.map((t) =>
-            t.id === threadId && (t.unread > 0 || t.mentionUnread)
-              ? { ...t, unread: 0, mentionUnread: false }
-              : t,
-          )
-        : prev,
-    );
+    clearLocalInboxUnread();
     void api.markRead(threadId).catch(() => {});
-  }, [threadId, queryClient]);
+  }, [threadId, clearLocalInboxUnread]);
 
   const markReadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestMarkRead = useCallback(() => {
@@ -357,6 +359,11 @@ export function useThread(threadId: string, focusMessageId?: string) {
       markRead();
     }, 800);
   }, [markRead]);
+
+  // Clear any inbox badge right away even when opened via push tap or search.
+  useEffect(() => {
+    clearLocalInboxUnread();
+  }, [clearLocalInboxUnread]);
 
   useEffect(() => {
     if (!loading && !error) markRead();
@@ -375,9 +382,42 @@ export function useThread(threadId: string, focusMessageId?: string) {
     });
     return () => {
       sub.remove();
-      if (markReadTimer.current) clearTimeout(markReadTimer.current);
+      // Flush any debounced read before leaving the thread so unread badges do
+      // not linger if the user swipes back within 800ms of a new arrival.
+      if (markReadTimer.current) {
+        clearTimeout(markReadTimer.current);
+        markReadTimer.current = null;
+        markRead();
+      }
     };
   }, [markRead, refreshLatest]);
+
+  const bumpInboxPreview = useCallback(
+    (preview: string, author = "You", atIso?: string) => {
+      noteLocalRead(threadId);
+      patchInboxCache(queryClient, (prev) => {
+        const nextAt = atIso ?? new Date().toISOString();
+        return sortThreads(
+          prev.map((t) => {
+            if (t.id !== threadId) return t;
+            const prevMs = t.lastAt ? new Date(t.lastAt).getTime() : 0;
+            const nextMs = new Date(nextAt).getTime();
+            const lastAt = Number.isFinite(nextMs) && nextMs >= prevMs ? nextAt : t.lastAt || nextAt;
+            return {
+              ...t,
+              lastMessage: preview,
+              lastAuthor: author,
+              lastAt,
+              unread: 0,
+              markedUnread: false,
+              mentionUnread: false,
+            };
+          }),
+        );
+      });
+    },
+    [queryClient, threadId],
+  );
 
   // Replace an in-flight outbox bubble with the server's message in one batch,
   // keeping its FlatList key so the loader icon turns into a checkmark in place.
@@ -392,8 +432,13 @@ export function useThread(threadId: string, focusMessageId?: string) {
       updateOutbox((prev) =>
         prev.some((o) => o.localId === localId) ? prev.filter((o) => o.localId !== localId) : prev,
       );
+      const first = m.attachments[0];
+      const preview =
+        m.body.trim() ||
+        (first ? (first.durationMs != null ? "🎤 Voice message" : `📎 ${first.name}`) : "");
+      if (preview) bumpInboxPreview(preview, "You", m.createdAt);
     },
-    [threadId, updateOutbox],
+    [threadId, updateOutbox, bumpInboxPreview],
   );
 
   // ── Live events ────────────────────────────────────────────────────────────
@@ -475,23 +520,6 @@ export function useThread(threadId: string, focusMessageId?: string) {
   const { typing, notifyTyping } = useTyping(meta?.channel ?? null, sendTyping);
 
   // ── Sending ────────────────────────────────────────────────────────────────
-  const bumpInboxPreview = useCallback(
-    (preview: string, author = "You") => {
-      queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) => {
-        if (!prev) return prev;
-        const now = new Date().toISOString();
-        return sortThreads(
-          prev.map((t) =>
-            t.id === threadId
-              ? { ...t, lastMessage: preview, lastAuthor: author, lastAt: now }
-              : t,
-          ),
-        );
-      });
-    },
-    [queryClient, threadId],
-  );
-
   const deliver = useCallback(
     async (item: OutboxItem) => {
       try {
@@ -582,9 +610,13 @@ export function useThread(threadId: string, focusMessageId?: string) {
       if (!item) return;
       const next = { ...item, status: "sending" as const, error: undefined };
       updateOutbox((prev) => prev.map((o) => (o.localId === localId ? next : o)));
+      const first = item.files[0];
+      bumpInboxPreview(
+        item.body || (first ? (first.durationMs != null ? "🎤 Voice message" : `📎 ${first.name}`) : ""),
+      );
       void deliver(next);
     },
-    [deliver, updateOutbox],
+    [deliver, bumpInboxPreview, updateOutbox],
   );
 
   const discard = useCallback(

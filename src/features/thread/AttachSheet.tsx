@@ -24,6 +24,7 @@ import Animated from "react-native-reanimated";
 import { useSheetMotion } from "@/components/sheet-motion";
 import { colors, radius, space, type } from "@/theme";
 import type { LocalFile } from "./useThread";
+import { formatDuration } from "./video-poster";
 
 const TILE = 94;
 const TILE_RADIUS = 18;
@@ -43,13 +44,10 @@ type Props = {
   onRecordAudio: () => void;
 };
 
-function formatClipDuration(seconds: number | null): string {
-  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "";
-  const total = Math.max(1, Math.round(seconds));
-  if (total < 60) return `${total}s`;
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${String(s).padStart(2, "0")}`;
+/** `AssetMetadata.duration` from `expo-media-library` is in milliseconds on iOS and Android. */
+function formatClipDuration(durationMs: number | null): string {
+  if (durationMs == null || !Number.isFinite(durationMs) || durationMs <= 0) return "";
+  return formatDuration(Math.max(1, Math.round(durationMs / 1000)));
 }
 
 function guessMimeType(filename: string | null, isVideo: boolean): string {

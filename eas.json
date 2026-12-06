@@ -1,4 +1,7 @@
 {
+  "cli": {
+    "appVersionSource": "remote"
+  },
   "build": {
     "development": {
       "developmentClient": true,
@@ -7,6 +10,7 @@
     },
     "staging": {
       "distribution": "internal",
+      "channel": "staging",
       "env": { "APP_VARIANT": "staging" },
       "android": { "buildType": "apk" }
     },
@@ -15,6 +19,8 @@
       "developmentClient": true
     },
     "production": {
+      "channel": "production",
+      "autoIncrement": true,
       "env": {
         "APP_VARIANT": "production",
         "EXPO_PUBLIC_API_URL": "https://panel.nizek.com",
@@ -27,6 +33,9 @@
       "ios": {
         "ascAppId": "6840994442",
         "appleTeamId": "35S7HUEQGP"
+      },
+      "android": {
+        "track": "production"
       }
     }
   }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { AppState } from "react-native";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import {
   loadInboxSyncCursor,
@@ -16,6 +16,42 @@ import { getActiveThread } from "@/features/thread/active-thread";
 export const INBOX_QUERY_KEY = ["inbox"] as const;
 
 const ANNOUNCEMENTS_THREAD_ID = "conv-announcements";
+/** Grace window so an in-flight `/inbox` started before `POST /read` finishes never resurrects a cleared badge. */
+const LOCAL_READ_GRACE_MS = 2_000;
+const localReadAt = new Map<string, number>();
+
+export function noteLocalRead(threadId: string) {
+  localReadAt.set(threadId, Date.now());
+}
+
+export function clearLocalRead(threadId: string) {
+  localReadAt.delete(threadId);
+}
+
+/** Update the inbox cache and persist the same snapshot to SQLite. */
+export function patchInboxCache(
+  queryClient: QueryClient,
+  fn: (threads: InboxThread[]) => InboxThread[],
+) {
+  queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) => {
+    if (!prev) return prev;
+    const next = fn(prev);
+    saveInboxThreads(next);
+    return next;
+  });
+}
+
+function reconcileFetchedThreads(threads: InboxThread[], fetchStartedAt: number): InboxThread[] {
+  const active = getActiveThread();
+  return threads.map((t) => {
+    const readAt = localReadAt.get(t.id);
+    const recentlyRead = readAt !== undefined && readAt > fetchStartedAt - LOCAL_READ_GRACE_MS;
+    if ((t.id === active || recentlyRead) && (t.unread > 0 || t.markedUnread || t.mentionUnread)) {
+      return { ...t, unread: 0, markedUnread: false, mentionUnread: false };
+    }
+    return t;
+  });
+}
 
 /** Threads sorted newest first, Announcements pinned on top (server order). */
 export function sortThreads(threads: InboxThread[]): InboxThread[] {
@@ -37,16 +73,22 @@ function threadIdFromLinkUrl(url: string): string | null {
 }
 
 /**
- * The chat list: loaded once, then kept fresh by the user's own Centrifugo
- * channel (previews + unread) and a cheap "what changed since" probe when the
- * app comes back to the foreground.
+ * Single owner of inbox fetching, foreground catch-up, and the personal
+ * Centrifugo `user:` subscription. Mounted once inside `(app)/_layout.tsx` so
+ * screens (`ChatsScreen`, `search`, `share`, `forward`) share one cache without
+ * duplicating realtime handlers.
  */
-export function useInbox() {
+export function InboxSync() {
   const queryClient = useQueryClient();
   const rt = useRealtime();
   const memberId = rt?.memberId ?? "";
 
-  const query = useQuery({
+  const syncCursorRef = useRef<string>(
+    loadInboxSyncCursor() ?? nextSyncCursor(new Date().toISOString(), 60_000),
+  );
+  const syncingRef = useRef(false);
+
+  useQuery({
     queryKey: INBOX_QUERY_KEY,
     initialData: () => {
       const cached = loadInboxThreads();
@@ -54,31 +96,28 @@ export function useInbox() {
     },
     initialDataUpdatedAt: 0,
     queryFn: async () => {
+      const fetchStartedAt = Date.now();
       const res = await api.inbox();
       const cursor = nextSyncCursor(res.serverTime);
       syncCursorRef.current = cursor;
       saveInboxSyncCursor(cursor);
-      const sorted = sortThreads(res.threads ?? []);
+      const sorted = sortThreads(reconcileFetchedThreads(res.threads ?? [], fetchStartedAt));
       saveInboxThreads(sorted);
       return sorted;
     },
   });
 
-  const syncCursorRef = useRef<string>(
-    loadInboxSyncCursor() ?? nextSyncCursor(new Date().toISOString(), 60_000),
-  );
-  const syncingRef = useRef(false);
-
   const syncChanges = useCallback(async () => {
     if (syncingRef.current) return;
     syncingRef.current = true;
+    const fetchStartedAt = Date.now();
     try {
       const res = await api.inboxChanges(syncCursorRef.current);
       const cursor = nextSyncCursor(res.serverTime);
       syncCursorRef.current = cursor;
       saveInboxSyncCursor(cursor);
       if (res.threads) {
-        const sorted = sortThreads(res.threads);
+        const sorted = sortThreads(reconcileFetchedThreads(res.threads, fetchStartedAt));
         saveInboxThreads(sorted);
         queryClient.setQueryData(INBOX_QUERY_KEY, sorted);
       }
@@ -89,7 +128,7 @@ export function useInbox() {
     }
   }, [queryClient]);
 
-  // Foreground after a while away → probe for changes.
+  // Foreground after a brief switch away → probe for changes.
   useEffect(() => {
     let hiddenAt: number | null = null;
     const sub = AppState.addEventListener("change", (state) => {
@@ -97,23 +136,11 @@ export function useInbox() {
         hiddenAt = hiddenAt ?? Date.now();
         return;
       }
-      if (hiddenAt && Date.now() - hiddenAt > 10_000) void syncChanges();
+      if (hiddenAt && Date.now() - hiddenAt > 3_000) void syncChanges();
       hiddenAt = null;
     });
     return () => sub.remove();
   }, [syncChanges]);
-
-  const patch = useCallback(
-    (fn: (threads: InboxThread[]) => InboxThread[]) => {
-      queryClient.setQueryData<InboxThread[]>(INBOX_QUERY_KEY, (prev) => {
-        if (!prev) return prev;
-        const next = fn(prev);
-        saveInboxThreads(next);
-        return next;
-      });
-    },
-    [queryClient],
-  );
 
   useChannel(
     memberId ? userChannel(memberId) : null,
@@ -133,9 +160,10 @@ export function useInbox() {
         const viewing = getActiveThread() === ev.threadId;
         const keepUnread = ev.bumpUnread === false;
         if (!fromMe && !viewing && !keepUnread) {
+          clearLocalRead(ev.threadId);
           void api.markDelivered(ev.threadId).catch(() => {});
         }
-        patch((threads) =>
+        patchInboxCache(queryClient, (threads) =>
           sortThreads(
             threads.map((t) =>
               t.id === ev.threadId
@@ -144,9 +172,11 @@ export function useInbox() {
                     lastMessage: ev.lastMessage,
                     lastAuthor: keepUnread ? ev.lastAuthor : fromMe ? "You" : ev.lastAuthor,
                     lastAt: ev.lastAt,
-                    unread: keepUnread || fromMe || viewing ? t.unread : t.unread + 1,
-                    mentionUnread:
-                      keepUnread || fromMe || viewing
+                    unread: fromMe ? 0 : keepUnread || viewing ? t.unread : t.unread + 1,
+                    markedUnread: fromMe ? false : t.markedUnread,
+                    mentionUnread: fromMe
+                      ? false
+                      : keepUnread || viewing
                         ? t.mentionUnread
                         : ev.mentionedIds?.includes(memberId)
                           ? true
@@ -164,7 +194,8 @@ export function useInbox() {
           ev.linkUrls.map((u) => threadIdFromLinkUrl(String(u))).filter((x): x is string => Boolean(x)),
         );
         if (ids.size === 0) return;
-        patch((threads) =>
+        for (const id of ids) noteLocalRead(id);
+        patchInboxCache(queryClient, (threads) =>
           threads.map((t) =>
             ids.has(t.id) ? { ...t, unread: 0, markedUnread: false, mentionUnread: false } : t,
           ),
@@ -173,8 +204,11 @@ export function useInbox() {
       }
 
       if (ev.type === "notification.read-all") {
-        patch((threads) =>
-          threads.map((t) => ({ ...t, unread: 0, markedUnread: false, mentionUnread: false })),
+        patchInboxCache(queryClient, (threads) =>
+          threads.map((t) => {
+            noteLocalRead(t.id);
+            return { ...t, unread: 0, markedUnread: false, mentionUnread: false };
+          }),
         );
       }
     },
@@ -183,10 +217,31 @@ export function useInbox() {
     },
   );
 
+  return null;
+}
+
+/**
+ * Read-only view of the chat list + inbox row actions. Fetching and realtime
+ * updates live in `InboxSync` so multiple screens never duplicate handlers.
+ */
+export function useInbox() {
+  const queryClient = useQueryClient();
+
+  const query = useQuery<InboxThread[]>({
+    queryKey: INBOX_QUERY_KEY,
+    queryFn: skipToken,
+  });
+
+  const refetch = useCallback(
+    () => queryClient.refetchQueries({ queryKey: INBOX_QUERY_KEY }),
+    [queryClient],
+  );
+
   /** Instant: the pill disappears the moment the user opens the chat. */
   const clearUnread = useCallback(
     (threadId: string) => {
-      patch((threads) =>
+      noteLocalRead(threadId);
+      patchInboxCache(queryClient, (threads) =>
         threads.map((t) =>
           t.id === threadId && (t.unread > 0 || t.markedUnread || t.mentionUnread)
             ? { ...t, unread: 0, markedUnread: false, mentionUnread: false }
@@ -194,18 +249,21 @@ export function useInbox() {
         ),
       );
     },
-    [patch],
+    [queryClient],
   );
 
   /** Reminder on this account only. Does not tell the other person. */
   const rememberUnread = useCallback(
     (threadId: string) => {
-      patch((threads) => threads.map((t) => (t.id === threadId ? { ...t, markedUnread: true } : t)));
+      clearLocalRead(threadId);
+      patchInboxCache(queryClient, (threads) =>
+        threads.map((t) => (t.id === threadId ? { ...t, markedUnread: true } : t)),
+      );
       void api.markUnread(threadId).catch(() => {
         void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY });
       });
     },
-    [patch, queryClient],
+    [queryClient],
   );
 
   /** Mark the chat read from the list. This is a real read, so receipts go out. */
@@ -224,7 +282,7 @@ export function useInbox() {
     isLoading: query.isPending,
     isRefreshing: query.isFetching && !query.isPending,
     error: query.error,
-    refetch: query.refetch,
+    refetch,
     clearUnread,
     rememberUnread,
     markReadThread,
@@ -246,8 +304,7 @@ export function unreadChatCount(threads: Pick<InboxThread, "unread" | "markedUnr
 export function useInboxUnreadTotal(): number {
   const { data } = useQuery<InboxThread[]>({
     queryKey: INBOX_QUERY_KEY,
-    queryFn: async () => sortThreads((await api.inbox()).threads ?? []),
-    staleTime: Infinity,
+    queryFn: skipToken,
   });
   return unreadChatCount(data ?? []);
 }

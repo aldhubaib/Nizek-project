@@ -30,7 +30,7 @@ type MessageHandler = (data: unknown) => void;
 type ReconnectHandler = (ctx: { recovered: boolean }) => void;
 
 type Entry = {
-  sub: Subscription;
+  sub: Subscription | null;
   handlers: Set<MessageHandler>;
   reconnectHandlers: Set<ReconnectHandler>;
 };
@@ -102,6 +102,49 @@ export function RealtimeProvider({
   const subsRef = useRef<Map<string, Entry>>(new Map());
   const connectedRef = useRef(false);
 
+  const attachSub = useCallback((client: Centrifuge, channel: string, entry: Entry) => {
+    if (entry.sub) return;
+    let sub = client.getSubscription(channel);
+    if (!sub) {
+      sub = client.newSubscription(channel, { getToken: () => fetchToken(channel) });
+    }
+    entry.sub = sub;
+    sub.on("publication", (ctx) => {
+      entry.handlers.forEach((h) => {
+        try {
+          h(ctx.data);
+        } catch {}
+      });
+    });
+    // Only fire catch-up on reconnects (not the initial subscribe, which runs
+    // right alongside the screen's initial load). Centrifugo sets `recovered`
+    // when it already replayed every missed publication on the socket.
+    let subscribedOnce = false;
+    sub.on("subscribed", (ctx) => {
+      if (!subscribedOnce) {
+        subscribedOnce = true;
+        return;
+      }
+      entry.reconnectHandlers.forEach((h) => {
+        try {
+          h({ recovered: Boolean(ctx.recovered) });
+        } catch {}
+      });
+    });
+    sub.on("error", (ctx) => {
+      console.warn(`[realtime] subscription error (${channel}):`, ctx.error?.message ?? ctx);
+      setTimeout(() => {
+        const current = subsRef.current.get(channel);
+        if (!current || current.sub !== sub) return;
+        if (sub.state === "subscribed") return;
+        try {
+          sub.subscribe();
+        } catch {}
+      }, 2000);
+    });
+    sub.subscribe();
+  }, []);
+
   useEffect(() => {
     if (!wsUrl) {
       console.warn("[realtime] disabled: no Centrifugo URL (server did not report one)");
@@ -124,20 +167,27 @@ export function RealtimeProvider({
     client.on("error", (ctx) => {
       console.warn("[realtime] client error:", ctx.error?.message ?? ctx);
     });
+    // Child effects (PushProvider, inbox sync, typing) register subscriptions
+    // before this parent effect runs. Attach every queued channel now so they
+    // subscribe as soon as the socket connects.
+    subs.forEach((entry, channel) => {
+      attachSub(client, channel, entry);
+    });
     client.connect();
 
     return () => {
-      subs.forEach(({ sub }) => {
+      subs.forEach((entry) => {
+        if (!entry.sub) return;
         try {
-          sub.unsubscribe();
-          client.removeSubscription(sub);
+          entry.sub.unsubscribe();
+          client.removeSubscription(entry.sub);
         } catch {}
+        entry.sub = null;
       });
-      subs.clear();
       client.disconnect();
       clientRef.current = null;
     };
-  }, [wsUrl, memberId]);
+  }, [wsUrl, memberId, attachSub]);
 
   // Background grace + foreground reconnect.
   useEffect(() => {
@@ -176,71 +226,46 @@ export function RealtimeProvider({
     };
   }, [wsUrl]);
 
-  const ensureSub = useCallback((channel: string): Entry | null => {
-    const client = clientRef.current;
-    if (!client) return null;
-    const existing = subsRef.current.get(channel);
-    if (existing) return existing;
-
-    let sub = client.getSubscription(channel);
-    if (!sub) {
-      sub = client.newSubscription(channel, { getToken: () => fetchToken(channel) });
-    }
-    const handlers = new Set<MessageHandler>();
-    const reconnectHandlers = new Set<ReconnectHandler>();
-    sub.on("publication", (ctx) => {
-      handlers.forEach((h) => {
-        try {
-          h(ctx.data);
-        } catch {}
-      });
-    });
-    // Only fire catch-up on reconnects (not the initial subscribe, which runs
-    // right alongside the screen's initial load). Centrifugo sets `recovered`
-    // when it already replayed every missed publication on the socket.
-    let subscribedOnce = false;
-    sub.on("subscribed", (ctx) => {
-      if (!subscribedOnce) {
-        subscribedOnce = true;
-        return;
+  const ensureSub = useCallback(
+    (channel: string): Entry => {
+      const existing = subsRef.current.get(channel);
+      if (existing) {
+        if (!existing.sub && clientRef.current) {
+          attachSub(clientRef.current, channel, existing);
+        }
+        return existing;
       }
-      reconnectHandlers.forEach((h) => {
-        try {
-          h({ recovered: Boolean(ctx.recovered) });
-        } catch {}
-      });
-    });
-    sub.on("error", (ctx) => {
-      console.warn(`[realtime] subscription error (${channel}):`, ctx.error?.message ?? ctx);
-      setTimeout(() => {
-        const current = subsRef.current.get(channel);
-        if (!current || current.sub !== sub) return;
-        if (sub.state === "subscribed") return;
-        try {
-          sub.subscribe();
-        } catch {}
-      }, 2000);
-    });
-    const entry: Entry = { sub, handlers, reconnectHandlers };
-    subsRef.current.set(channel, entry);
-    sub.subscribe();
-    return entry;
-  }, []);
+
+      const entry: Entry = {
+        sub: null,
+        handlers: new Set<MessageHandler>(),
+        reconnectHandlers: new Set<ReconnectHandler>(),
+      };
+      subsRef.current.set(channel, entry);
+      if (clientRef.current) {
+        attachSub(clientRef.current, channel, entry);
+      }
+      return entry;
+    },
+    [attachSub],
+  );
 
   const subscribe = useCallback(
     (channel: string, onMessage: MessageHandler, onReconnect?: ReconnectHandler) => {
       const entry = ensureSub(channel);
-      if (!entry) return () => {};
       entry.handlers.add(onMessage);
       if (onReconnect) entry.reconnectHandlers.add(onReconnect);
       return () => {
         entry.handlers.delete(onMessage);
         if (onReconnect) entry.reconnectHandlers.delete(onReconnect);
         if (entry.handlers.size === 0) {
-          try {
-            entry.sub.unsubscribe();
-            clientRef.current?.removeSubscription(entry.sub);
-          } catch {}
+          if (entry.sub) {
+            try {
+              entry.sub.unsubscribe();
+              clientRef.current?.removeSubscription(entry.sub);
+            } catch {}
+            entry.sub = null;
+          }
           subsRef.current.delete(channel);
         }
       };

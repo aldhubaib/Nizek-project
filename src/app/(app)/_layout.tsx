@@ -9,6 +9,7 @@ import type { Me } from "@/lib/types";
 import { colors } from "@/theme";
 import { MeProvider, useMeQuery } from "@/features/session/me";
 import { RealtimeProvider } from "@/realtime/centrifugo";
+import { InboxSync } from "@/features/inbox/useInbox";
 import { PushProvider } from "@/features/push/PushProvider";
 import { VoicePlaybackProvider } from "@/features/voice/playback";
 import { VoiceMiniPlayer } from "@/features/voice/VoiceMiniPlayer";
@@ -87,6 +88,7 @@ export default function AppLayout() {
   return (
     <MeProvider me={activeMe}>
       <RealtimeProvider wsUrl={wsUrl} memberId={activeMe.user.id}>
+        <InboxSync />
         <PushProvider>
           <VoicePlaybackProvider>
             <Stack
