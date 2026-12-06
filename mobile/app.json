@@ -1,0 +1,98 @@
+{
+  "expo": {
+    "name": "NizekOS",
+    "slug": "nizekos",
+    "version": "1.0.1",
+    "scheme": "nizek",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#000000",
+    "ios": {
+      "bundleIdentifier": "com.nizek.chat",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "NizekOS needs your photos to send pictures in chats.",
+        "NSPhotoLibraryAddUsageDescription": "NizekOS saves photos and videos from chats to your library.",
+        "NSCameraUsageDescription": "NizekOS uses the camera to take photos to send in chats.",
+        "NSMicrophoneUsageDescription": "NizekOS uses the microphone to record voice messages.",
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIViewControllerBasedStatusBarAppearance": false
+      }
+    },
+    "android": {
+      "package": "com.nizek.chat",
+      "adaptiveIcon": {
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      "expo-sqlite",
+      "expo-secure-store",
+      "expo-web-browser",
+      "expo-image",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 280,
+          "resizeMode": "contain",
+          "backgroundColor": "#FFFFFF"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "NizekOS needs your photos to send pictures in chats.",
+          "cameraPermission": "NizekOS uses the camera to take photos to send in chats."
+        }
+      ],
+      "expo-document-picker",
+      "expo-font",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "NizekOS uses the microphone to record voice messages."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#0A84FF",
+          "defaultChannel": "messages",
+          "enableBackgroundRemoteNotifications": true
+        }
+      ],
+      "expo-asset",
+      "expo-video",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "NizekOS needs your photos to send pictures in chats.",
+          "savePhotosPermission": "NizekOS saves photos and videos from chats to your library.",
+          "granularPermissions": ["photo", "video"]
+        }
+      ]
+    ],
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/f3977f36-a407-4673-8fb6-94d2bfd90cda"
+    },
+    "experiments": {
+      "typedRoutes": true
+    },
+    "owner": "azizalessas-team",
+    "extra": {
+      "eas": {
+        "projectId": "f3977f36-a407-4673-8fb6-94d2bfd90cda"
+      }
+    }
+  }
+}
