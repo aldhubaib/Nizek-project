@@ -2,7 +2,7 @@
   "expo": {
     "name": "NizekOS",
     "slug": "nizekos",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "scheme": "nizek",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -10,7 +10,6 @@
     "backgroundColor": "#000000",
     "ios": {
       "bundleIdentifier": "com.nizek.chat",
-      "buildNumber": "2",
       "supportsTablet": false,
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "NizekOS needs your photos to send pictures in chats.",
@@ -23,7 +22,6 @@
     },
     "android": {
       "package": "com.nizek.chat",
-      "versionCode": 2,
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -81,6 +79,12 @@
         }
       ]
     ],
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/f3977f36-a407-4673-8fb6-94d2bfd90cda"
+    },
     "experiments": {
       "typedRoutes": true
     },

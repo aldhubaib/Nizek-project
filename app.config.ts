@@ -134,8 +134,12 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       ...config.extra,
       variant,
       ...(easProjectId ? { eas: { ...(config.extra as { eas?: object } | undefined)?.eas, projectId: easProjectId } } : {}),
-      // Default server of the staging variant. EXPO_PUBLIC_API_URL still wins when set.
-      ...(isStaging ? { apiUrl: STAGING_PANEL_URL } : {}),
+      // Default server of each variant. EXPO_PUBLIC_API_URL still wins when set.
+      ...(isStaging
+        ? { apiUrl: STAGING_PANEL_URL }
+        : isProductionProfile
+          ? { apiUrl: PRODUCTION_PANEL_URL }
+          : {}),
       ...(() => {
         const dsn = process.env.EXPO_PUBLIC_SENTRY_DSN?.trim() || process.env.SENTRY_DSN?.trim();
         return dsn ? { sentryDsn: dsn } : {};

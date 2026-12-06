@@ -57,3 +57,13 @@ Sign in with Apple usually has an exception for a business app that only accepts
 - [ ] Submit Android to Play production after an internal test install looks right. Upload `assets/play-store-512.png` as the store icon.
 
 Do not submit Nizek Staging.
+
+## 6. Automated releases (EAS Workflows + OTA)
+
+Production releases run through `.eas/workflows/deploy-to-production.yml`:
+
+- **Trigger from terminal (or Cursor CD step):** `npm run deploy:prod` (or `npx eas-cli@latest workflow:run .eas/workflows/deploy-to-production.yml --non-interactive --wait --json`).
+- **Trigger on GitHub push to `main`:** works automatically once the Expo GitHub App is connected on `aldhubaib/Nizek-mobile`.
+- **Routing per platform:** Computes the native fingerprint (`APP_VARIANT=production`, `EXPO_PUBLIC_API_URL=https://panel.nizek.com`). If a `production` build exists for that fingerprint, publishes a silent OTA update to `production`. Otherwise, builds with remote `autoIncrement` (`cli.appVersionSource: "remote"`) and submits to App Store Connect and Google Play (`production` track).
+- **Versioning:** Do not add `ios.buildNumber` or `android.versionCode` back to `app.json`. Only bump `expo.version` for a new user-facing release.
+- **Credentials:** Managed in Expo Dashboard (`https://expo.dev/accounts/azizalessas-team/projects/nizekos/credentials`) — App Store Connect API key for iOS Submit, Google Service Account key for Android Submit.

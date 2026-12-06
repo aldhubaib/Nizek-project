@@ -36,3 +36,21 @@ Android is the same `src/` and the same staging package, `com.nizek.chat.staging
 - Match existing tokens in `src/theme/`. Do not invent a second visual language. The brand is blue (`primary`, `primaryStrong`, outgoing bubbles). Do not introduce green.
 - On iOS, use system Liquid Glass where that control already is glass (tab bar, bars, sheets). Do not paint a solid bar or a fake blur over it. Android keeps the platform control. The app is dark-only, so the content behind the glass stays black.
 - No new dependency unless Expo does not already cover it. Add native modules with `npx expo install`.
+
+## Production CD
+
+When Abdulaziz asks to ship/deploy mobile to production (or right after pushing/merging to `main`):
+
+1. Verify `Nizek-mobile` is on `main` (or the intended release commit) with a clean working tree, and `npm run typecheck && npm run lint` pass.
+2. Confirm with Abdulaziz before triggering, since it submits to the stores or publishes an OTA update to production users.
+3. Run the Expo Workflow directly from the terminal (no GitHub App link required):
+
+```bash
+npx eas-cli@latest workflow:run .eas/workflows/deploy-to-production.yml --non-interactive --wait --json
+```
+
+The workflow checks each platform's native fingerprint (`runtimeVersion.policy: "fingerprint"`):
+- Native fingerprint unchanged → publishes a silent OTA update to `production` (applies on next cold restart).
+- Native fingerprint changed → runs a `production` build with remote `autoIncrement` and submits to App Store Connect + Google Play (`production` track).
+
+Report the workflow run link and whether each platform took the OTA or native build+submit path. Do not edit `ios.buildNumber` or `android.versionCode` in `app.json` — build numbers are managed remotely (`eas.json` `cli.appVersionSource: "remote"`). Only bump `expo.version` in `app.json` for a new user-facing store version.
