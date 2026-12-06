@@ -17,6 +17,10 @@ const eslintConfig = defineConfig([
     "playwright-report/**",
     // Railway infrastructure config (own package.json + tsconfig).
     ".railway/**",
+    // Local git worktrees (untracked).
+    ".worktrees/**",
+    // Mobile Expo app (own package.json, tsconfig, eslint config).
+    "mobile/**",
   ]),
   {
     rules: {
