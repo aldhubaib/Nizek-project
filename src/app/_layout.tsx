@@ -6,6 +6,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { colors } from "@/theme";
 import { initSentry, Sentry } from "@/lib/sentry";
+import { useAutoUpdate } from "@/lib/auto-update";
 
 export { ErrorBoundary } from "expo-router";
 
@@ -20,6 +21,7 @@ initSentry();
  * gating happens in (app)/_layout.tsx so the sign-in screen stays outside it.
  */
 function RootLayout() {
+  useAutoUpdate();
   const [queryClient] = useState(
     () =>
       new QueryClient({
