@@ -85,15 +85,18 @@ open. New uploads and deletes on staging go to the `nizek-staging` bucket only.
 - The cron function calls the staging URL (`CRON_URL`), so deadline reminders
   on staging only touch staging data (and send no email).
 - `MOBILE_APP_SCHEMES=nizek,nizek-staging`: the staging build of the mobile app
-  (sibling repo `Nizek-mobile`, scheme `nizek-staging://`) can sign in here.
+  (`mobile/`, scheme `nizek-staging://`) can sign in here.
   Production trusts only the real app's `nizek://`.
 
 ## The mobile app
 
-The mobile app (sibling repo `Nizek-mobile`) talks to whichever panel it is
-built for. Its staging variant is a second app, "Nizek Staging", that uses this
-environment by default. The app's `staging` branch pairs with the panel's
-`staging` branch the same way.
+The mobile app lives in `mobile/` and talks to whichever panel it is built for.
+Its staging variant is a second app, "Nizek Staging", that uses this environment
+by default. Both `Nizek Projects` and `Push Worker` set
+`watchPatterns: ["**", "!/mobile/**"]` in `.railway/railway.ts`, so mobile-only
+commits do not trigger Railway web or worker redeploys. Production mobile
+releases run from the terminal via `cd mobile && npm run deploy:prod` (see
+`mobile/docs/store-release.md`).
 
 ## Centrifugo
 

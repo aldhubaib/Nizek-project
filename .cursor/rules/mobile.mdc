@@ -1,0 +1,53 @@
+---
+description: Evergreen conventions, architecture, device loop, UI/performance bar, and production CD for the Nizek Expo mobile app in mobile/. Read before any mobile UI, UX, performance, native config, or release work.
+globs: mobile/**/*
+alwaysApply: false
+---
+
+# Nizek Mobile App (`mobile/`)
+
+The mobile app (`NizekOS` in production, `Nizek Staging` in staging) is a dark-only Expo / React Native chat app targeting WhatsApp/Telegram-level speed, clarity, and reliability on both iOS and Android.
+
+## Architecture & Scope
+
+- **Mobile code:** `mobile/src/features/` (`inbox`, `thread`, `voice`, `push`), `mobile/src/components/`, `mobile/src/theme/`, `mobile/src/lib/`, `mobile/src/realtime/`. Keep Expo Router screens thin in `mobile/src/app/`.
+- **Server behavior (messages, inbox, realtime, push):** lives in the root of this same repo (`src/app/api/mobile/`, `src/actions/`, `src/lib/`). When a feature needs server support, make the smallest backend change alongside the mobile change on the same branch off `staging` — do not fake server state only on the client.
+- **Native projects:** do not hand-edit `mobile/ios/` or `mobile/android/`. All native configuration goes through `mobile/app.json` / `mobile/app.config.ts` and Expo config plugins.
+- **Dependencies:** prefer built-in Expo SDK modules over third-party libraries. Always install packages from `mobile/` with `npx expo install <package>` so versions match the installed Expo SDK.
+
+## Device Loop (Staging)
+
+- **Day-to-day JS changes:** run Metro on port 8082 via `npm run mobile:start:staging` (from root) or `npm run start:staging` (from `mobile/`). Phone and Mac must be on the same Wi-Fi.
+- **Native changes only:** rebuild the installed staging app with:
+  ```bash
+  cd mobile && APP_VARIANT=staging npx expo run:ios --port 8082 --device 00008110-00126C812188401E
+  ```
+- **Never run `npm run ios:staging`** — it runs `expo prebuild --clean` and deletes the Pxlmind iOS signing setup.
+- **Cross-platform:** Android shares `mobile/src/` and staging package `com.nizek.chat.staging`. Write every change so both iOS and Android run cleanly. (`npm run android:staging` generates `mobile/android/` only and does not replace iOS.)
+- **Verification:** a user-visible mobile change is not done until exercised on the installed **Nizek Staging** app, plus `npm run mobile:typecheck`, `npm run mobile:lint`, and `npm run mobile:test` passing.
+
+## Engineering & Design Bar
+
+- **Performance:** keep lists virtualized; one incoming or outgoing message must not re-render the whole thread or inbox.
+- **Responsiveness:** touches answer immediately (optimistic send, local echo). Failures surface visibly on the row with retry — never silently drop.
+- **Visual tokens:** use existing tokens in `mobile/src/theme/`. Do not invent a second visual language. The brand accent is blue (`primary`, `primaryStrong`, outgoing bubbles); do not introduce green.
+- **Platform materials:** on iOS, preserve system Liquid Glass on native controls that already use it (tab bar, bars, sheets) — do not paint solid bars or fake blurs over them. Android keeps standard platform controls. The app is dark-only, so content behind glass stays black.
+- **Slice discipline:** implement the requested outcome cleanly without widening into unrelated rewrites.
+
+## Production CD
+
+When asked to ship/deploy mobile to production (or right after merging to `main`):
+
+1. Verify the repo is on `main` (or the intended release commit) with a clean working tree, and `npm run mobile:typecheck && npm run mobile:lint` pass.
+2. Confirm with the user before triggering, since it publishes an OTA update or submits to the app stores for production users.
+3. Run the EAS Workflow from `mobile/`:
+   ```bash
+   cd mobile && npx eas-cli@latest workflow:run .eas/workflows/deploy-to-production.yml --non-interactive --wait --json
+   ```
+   (Shortcut for interactive runs: `cd mobile && npm run deploy:prod`.)
+
+The workflow evaluates each platform's native fingerprint (`runtimeVersion.policy: "fingerprint"`):
+- **Fingerprint unchanged** → publishes a silent OTA update to `production` (applies on next cold restart).
+- **Fingerprint changed** → runs a `production` build with remote `autoIncrement` and submits to App Store Connect + Google Play (`production` track).
+
+Report the workflow run link and which path (OTA vs native build+submit) each platform took. Do not edit `ios.buildNumber` or `android.versionCode` in `mobile/app.json` — build numbers are managed remotely (`cli.appVersionSource: "remote"` in `mobile/eas.json`). Only bump `expo.version` for a new user-facing store version.
