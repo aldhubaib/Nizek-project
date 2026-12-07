@@ -58,7 +58,6 @@ export type BubbleProps = MediaHandlers & {
   forceExpanded?: boolean;
 };
 
-const MEDIA_WIDTH = 240;
 /** WhatsApp's in-thread face. Only the last bubble of a run draws it. */
 const AVATAR = 26;
 
@@ -202,6 +201,10 @@ export const MessageBubble = memo(function MessageBubble({
           />
         ) : null}
 
+        {link ? (
+          <LinkPreviewCard url={link} outgoing={outgoing} width={mediaWidth} onLongPress={hold} />
+        ) : null}
+
         {hasText ? (
           <Text style={styles.body}>
             {splitMentions(clipped ?? m.body, m.mentions).map((part, i) =>
@@ -229,21 +232,16 @@ export const MessageBubble = memo(function MessageBubble({
               ),
             )}
             {clipped ? "…" : null}
-            {/* Real glyphs, transparent, so a full last line wraps and the bubble grows. */}
-            <Text style={styles.metaHold}>{metaHold(m, outgoing, receipt)}</Text>
+            {/* Real glyphs matching bubble fill so Android honors the span (alpha=0 is ignored on nested Text). */}
+            <Text style={[styles.metaHold, { color: outgoing ? colors.bubbleOut : colors.bubbleIn }]}>
+              {metaHold(m, outgoing, receipt)}
+            </Text>
           </Text>
         ) : null}
         {clipped ? (
           <Pressable onPress={() => setExpandedId(m.id)} onLongPress={hold} hitSlop={6} accessibilityRole="button" accessibilityLabel="Read more">
             <Text style={styles.readMore}>Read more</Text>
           </Pressable>
-        ) : null}
-
-        {link ? (
-          // Extra bottom room: the time floats over the bubble's last child.
-          <View style={styles.previewWrap}>
-            <LinkPreviewCard url={link} outgoing={outgoing} width={MEDIA_WIDTH} />
-          </View>
         ) : null}
         </View>
 
@@ -411,8 +409,7 @@ const styles = StyleSheet.create({
   hitOn: { backgroundColor: colors.orange, color: "#241800" },
   mention: { color: colors.mention, fontWeight: "500" },
   link: { color: colors.link, textDecorationLine: "underline" },
-  previewWrap: { marginBottom: 20 },
-  metaHold: { fontSize: 11, color: "transparent" },
+  metaHold: { fontSize: 11 },
   taskChip: {
     flexDirection: "row",
     alignItems: "center",

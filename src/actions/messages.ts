@@ -1647,7 +1647,7 @@ export async function sendMessage(
             participantIds,
             uniqueRecipients,
             mentionedIds: namedIds.filter((id) => id !== user.id),
-            inboxMentionIds: mentionedIds.filter((id) => id !== user.id),
+            inboxMentionIds: message.kind === "note_activity" ? [] : mentionedIds.filter((id) => id !== user.id),
             skipMobile: Boolean(noteCommentThreadId || taskHighlightThreadId),
             notifyType,
             title,

@@ -84,25 +84,23 @@ export default function ChatsScreen() {
 
   // Typing ticks must not recreate renderItem — FlatList refreshes via extraData.
   const typingRef = useRef(typing);
-  const swipedRef = useRef(swipedId);
   useLayoutEffect(() => {
     typingRef.current = typing;
-    swipedRef.current = swipedId;
-  }, [typing, swipedId]);
+  }, [typing]);
 
   const renderItem = useCallback(
     ({ item }: { item: InboxThread }) => (
       <InboxListRow
         thread={item}
         typingLabel={typingRef.current[item.id] ?? null}
-        swiped={swipedRef.current === item.id}
+        swiped={swipedId === item.id}
         onSwipe={onSwipe}
         onPress={open}
         onPeek={onPeek}
         onUnreadAction={onUnreadAction}
       />
     ),
-    [onSwipe, open, onPeek, onUnreadAction],
+    [swipedId, onSwipe, open, onPeek, onUnreadAction],
   );
 
   const listExtra = useMemo(() => ({ swipedId, typing }), [swipedId, typing]);

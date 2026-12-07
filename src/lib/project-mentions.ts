@@ -14,7 +14,12 @@ export async function getProjectMentionMembers(
   projectId: string,
 ): Promise<ProjectMentionMember[]> {
   const members = await prisma.projectMember.findMany({
-    where: { projectId },
+    where: {
+      projectId,
+      role: { not: "CLIENT" },
+      user: { systemRole: { not: "CLIENT" } },
+      OR: [{ projectRole: null }, { projectRole: { isClient: false } }],
+    },
     include: {
       user: { select: { id: true, name: true, email: true } },
     },
@@ -62,7 +67,12 @@ export async function resolveProjectMentionIds(
   if (!projectId) return ids;
 
   const members = await prisma.projectMember.findMany({
-    where: { projectId, user: { systemRole: { not: "CLIENT" } } },
+    where: {
+      projectId,
+      role: { not: "CLIENT" },
+      user: { systemRole: { not: "CLIENT" } },
+      OR: [{ projectRole: null }, { projectRole: { isClient: false } }],
+    },
     select: { userId: true },
   });
   const allowed = new Set(members.map((m) => m.userId));

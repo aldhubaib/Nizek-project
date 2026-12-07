@@ -100,7 +100,11 @@ export function SwipeUnread({
       onResponderTerminate={onTerminate}
     >
       <Pressable
-        onPress={onAction}
+        onPress={() => {
+          settle(false);
+          onOpenChange(false);
+          onAction();
+        }}
         accessibilityRole="button"
         accessibilityLabel={label}
         style={styles.action}

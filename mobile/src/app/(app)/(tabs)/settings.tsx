@@ -29,7 +29,6 @@ export default function SettingsScreen() {
     ]);
   };
 
-  const roleLabel = me.user.systemRole.charAt(0) + me.user.systemRole.slice(1).toLowerCase();
   const host = API_URL.replace(/^https?:\/\//, "");
 
   const push = usePush();
@@ -71,8 +70,6 @@ export default function SettingsScreen() {
 
       <Text style={styles.groupLabel}>ACCOUNT</Text>
       <View style={styles.group}>
-        <Row icon="person-outline" label="Role" value={roleLabel} />
-        <Separator />
         <Row icon="logo-google" label="Signed in with" value="Google" />
         <Separator />
         <Row

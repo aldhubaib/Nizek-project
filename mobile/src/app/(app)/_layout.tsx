@@ -102,7 +102,7 @@ export default function AppLayout() {
                 name="chat/[threadId]"
                 options={{
                   animation: "slide_from_right",
-                  gestureEnabled: true,
+                  gestureEnabled: false,
                 }}
               />
               <Stack.Screen name="search" options={{ animation: "slide_from_right" }} />

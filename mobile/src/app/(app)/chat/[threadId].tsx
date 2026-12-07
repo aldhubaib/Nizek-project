@@ -724,6 +724,11 @@ export default function ChatScreen() {
         ) : (
           <View style={styles.listWrap}>
             <KeyboardDock closed={0} opened={insets.bottom - space.sm} style={styles.listLift}>
+            {items.length === 0 ? (
+              <View style={styles.emptyList}>
+                <EmptyState icon="chatbubble-ellipses-outline" title="No messages yet" body="Say hello 👋" />
+              </View>
+            ) : (
             <FlatList
               ref={listRef}
               style={styles.list}
@@ -759,19 +764,13 @@ export default function ChatScreen() {
                   </View>
                 ) : undefined
               }
-              ListEmptyComponent={
-                <View style={styles.emptyInverted}>
-                  <EmptyState icon="chatbubble-ellipses-outline" title="No messages yet" body="Say hello 👋" />
-                </View>
-              }
-              contentContainerStyle={
-                items.length === 0
-                  ? styles.emptyList
-                  : [styles.listContent, {
-                      paddingTop: space.sm + composerHeight + insets.bottom,
-                      paddingBottom: insets.top + HEADER_ROW + voiceBarInset,
-                    }]
-              }
+              contentContainerStyle={[
+                styles.listContent,
+                {
+                  paddingTop: space.sm + composerHeight + insets.bottom,
+                  paddingBottom: insets.top + HEADER_ROW + voiceBarInset,
+                },
+              ]}
               automaticallyAdjustKeyboardInsets={false}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
@@ -783,6 +782,7 @@ export default function ChatScreen() {
               maxToRenderPerBatch={12}
               windowSize={9}
             />
+            )}
             </KeyboardDock>
 
             <KeyboardDock
@@ -1000,8 +1000,7 @@ const styles = StyleSheet.create({
   listLift: { flex: 1 },
   list: { flex: 1 },
   listContent: { paddingVertical: space.sm },
-  emptyList: { flexGrow: 1 },
-  emptyInverted: { flex: 1, transform: [{ scaleY: -1 }] },
+  emptyList: { flex: 1 },
   chipRow: { alignItems: "center", marginVertical: space.sm },
   chip: {
     flexDirection: "row",

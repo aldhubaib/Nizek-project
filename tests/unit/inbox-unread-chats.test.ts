@@ -51,4 +51,27 @@ describe("unreadChatCountFromMaps", () => {
       }),
     ).toBe(0);
   });
+
+  it("excludes muted threads and non-mention unreads in mentions-only threads", () => {
+    const messageUnreads = new Map([
+      ["conv-all", 2],
+      ["conv-muted", 5],
+      ["project-mentions-no-at", 3],
+      ["project-mentions-with-at", 1],
+    ]);
+    const threadLevels = new Map([
+      ["conv-muted", "none"],
+      ["project-mentions-no-at", "mentions"],
+      ["project-mentions-with-at", "mentions"],
+    ]);
+    expect(
+      unreadChatCountFromMaps({
+        messageUnreads,
+        noteCommentThreadIds: [],
+        markedUnreadThreadIds: ["conv-muted"],
+        mentionUnreadThreadIds: ["project-mentions-with-at"],
+        threadLevels,
+      }),
+    ).toBe(2);
+  });
 });

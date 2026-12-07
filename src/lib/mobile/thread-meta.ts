@@ -450,7 +450,7 @@ async function loadPeerCursors(
   }
 }
 
-/** Project members minus the viewer; also fills names, avatars, and roles for everyone. */
+/** Project staff members minus the viewer; also fills names, avatars, and roles. Clients are excluded because they do not have access to internal project/task threads. */
 async function projectMentionables(
   projectId: string,
   viewerId: string,
@@ -459,7 +459,12 @@ async function projectMentionables(
   memberRoles: Record<string, string>,
 ): Promise<{ id: string; name: string }[]> {
   const members = await prisma.projectMember.findMany({
-    where: { projectId },
+    where: {
+      projectId,
+      role: { not: "CLIENT" },
+      user: { systemRole: { not: "CLIENT" } },
+      OR: [{ projectRole: null }, { projectRole: { isClient: false } }],
+    },
     select: {
       role: true,
       projectRole: { select: { name: true, isClient: true } },
@@ -474,7 +479,7 @@ async function projectMentionables(
     memberAvatars[user.id] = user.imageUrl ?? null;
     memberRoles[user.id] =
       row.projectRole?.name ??
-      (row.role === "CLIENT" || row.projectRole?.isClient ? "Client" : titleCaseRole(row.role));
+      titleCaseRole(row.role);
     if (user.id !== viewerId) out.push({ id: user.id, name });
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));

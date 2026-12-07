@@ -33,6 +33,7 @@ import {
   NotConfiguredError,
   pushDataOf,
   setBadge,
+  setThreadNotificationLevels,
   threadIdForPush,
   threadKeyFromTag,
   type PushStatus,
@@ -234,6 +235,7 @@ function useBadgeAndDismissal(memberId: string) {
 
   useEffect(() => {
     if (!threads) return;
+    setThreadNotificationLevels(threads);
     const total = unreadChatCount(threads);
     void setBadge(total);
     const read = threads.filter((t) => (t.unread ?? 0) === 0).map((t) => t.id);

@@ -12,6 +12,9 @@ import type { InboxThread, UserEvent } from "@/lib/types";
 import { nextSyncCursor } from "@/lib/thread-sync";
 import { useChannel, useRealtime, userChannel } from "@/realtime/centrifugo";
 import { getActiveThread } from "@/features/thread/active-thread";
+import { unreadChatCount } from "./unread-count";
+
+export { inboxAttention, unreadChatCount } from "./unread-count";
 
 export const INBOX_QUERY_KEY = ["inbox"] as const;
 
@@ -287,17 +290,6 @@ export function useInbox() {
     rememberUnread,
     markReadThread,
   };
-}
-
-/** Real unread messages, or 1 for a personal reminder that has none. */
-export function inboxAttention(thread: Pick<InboxThread, "unread" | "markedUnread">): number {
-  if (thread.unread > 0) return thread.unread;
-  return thread.markedUnread ? 1 : 0;
-}
-
-/** Chats that still need a look. A chat with four new messages counts once. */
-export function unreadChatCount(threads: Pick<InboxThread, "unread" | "markedUnread">[]): number {
-  return threads.reduce((sum, thread) => sum + (thread.unread > 0 || thread.markedUnread ? 1 : 0), 0);
 }
 
 /** Unread chats, for the Chats tab and the count beside Back. */

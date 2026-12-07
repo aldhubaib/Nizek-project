@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
@@ -24,37 +24,54 @@ export default function ShareTargetScreen() {
   const { sharedPayloads, resolvedSharedPayloads, isResolving, error, clearSharedPayloads } = useIncomingShare();
 
   const [query, setQuery] = useState("");
-  const [draft, setDraft] = useState<ShareDraft | null>(null);
-  const [preparing, setPreparing] = useState(true);
-  const lastSignatureRef = useRef<string>("");
+  const [result, setResult] = useState<{ signature: string; draft: ShareDraft } | null>(null);
+  const [timedOutFor, setTimedOutFor] = useState<string | null>(null);
+
+  const rawSignature = useMemo(
+    () => sharedPayloads.map((p) => `${p.shareType}:${p.value}`).join("|"),
+    [sharedPayloads],
+  );
+
+  // Guard against `expo-sharing`'s URL resolution hanging on slow/blocked links
+  // (e.g. WhatsApp shares): fall back to the raw payloads after 2.5s.
+  useEffect(() => {
+    if (!isResolving || !rawSignature) return;
+    const timer = setTimeout(() => setTimedOutFor(rawSignature), 2500);
+    return () => clearTimeout(timer);
+  }, [isResolving, rawSignature]);
+
+  const effectiveResolving = isResolving && timedOutFor !== rawSignature;
 
   const signature = useMemo(() => {
     const src = resolvedSharedPayloads.length > 0 ? resolvedSharedPayloads : sharedPayloads;
-    return src.map((p) => `${p.shareType}:${p.value}:${"contentUri" in p ? (p.contentUri ?? "") : ""}`).join("|");
+    return src
+      .map((p) => `${p.shareType}:${p.value}:${"contentUri" in p ? (p.contentUri ?? "") : ""}`)
+      .join("|");
   }, [resolvedSharedPayloads, sharedPayloads]);
 
   useEffect(() => {
-    if (isResolving) return;
-    if (!signature) {
-      const timer = setTimeout(() => {
-        setDraft(null);
-        setPreparing(false);
-      }, 0);
-      return () => clearTimeout(timer);
-    }
-    if (signature === lastSignatureRef.current) return;
-    lastSignatureRef.current = signature;
+    if (effectiveResolving || !signature) return;
 
     let cancelled = false;
-    void normalizeIncomingPayloads(resolvedSharedPayloads, sharedPayloads).then((normalized) => {
-      if (cancelled) return;
-      setDraft(normalized);
-      setPreparing(false);
-    });
+    void normalizeIncomingPayloads(resolvedSharedPayloads, sharedPayloads)
+      .then((normalized) => {
+        if (cancelled) return;
+        setResult({ signature, draft: normalized });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setResult({
+          signature,
+          draft: { text: "", files: [], warnings: ["Couldn't read the shared item."] },
+        });
+      });
     return () => {
       cancelled = true;
     };
-  }, [isResolving, signature, resolvedSharedPayloads, sharedPayloads]);
+  }, [effectiveResolving, signature, resolvedSharedPayloads, sharedPayloads]);
+
+  const draft = signature && result?.signature === signature ? result.draft : null;
+  const preparing = Boolean(signature) && result?.signature !== signature;
 
   const writableThreads = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -84,7 +101,7 @@ export default function ShareTargetScreen() {
 
   const voiceBarInset = useVoiceBarInset();
   const hasContent = Boolean(draft && (draft.text.length > 0 || draft.files.length > 0));
-  const busy = isResolving || preparing;
+  const busy = !error && (effectiveResolving || preparing);
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top + voiceBarInset }]}>

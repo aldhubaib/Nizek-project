@@ -136,6 +136,7 @@ export async function mentionUnreadThreadIds(userId: string): Promise<Set<string
       WHERE m."projectId" IS NOT NULL
         AND m."conversationId" IS NULL
         AND m."deletedAt" IS NULL
+        AND m.kind <> 'note_activity'
         AND m."authorId" <> ${userId}
         AND m."createdAt" > c."lastReadAt"
         AND NOT EXISTS (
@@ -154,6 +155,7 @@ export async function mentionUnreadThreadIds(userId: string): Promise<Set<string
        AND c."threadId" = ('conv-' || m."conversationId")
       WHERE m."conversationId" IS NOT NULL
         AND m."deletedAt" IS NULL
+        AND m.kind <> 'note_activity'
         AND m."authorId" <> ${userId}
         AND NOT EXISTS (
           SELECT 1 FROM "MessageHidden" h
@@ -179,11 +181,13 @@ export async function sumInboxMessageUnreads(userId: string): Promise<number> {
 }
 
 /**
- * App-icon / Chats-tab badge: unread chats excluding note-comment threads.
+ * App-icon / Chats-tab badge: unread chats excluding note-comment threads and
+ * respecting per-thread notification preferences (muted threads never count;
+ * mentions-only threads only count when mentioned or manually marked unread).
  * Matches the mobile `unreadChatCount` definition.
  */
 export async function countUnreadInboxChats(userId: string): Promise<number> {
-  const [messageUnreads, noteRows, markedRows] = await Promise.all([
+  const [messageUnreads, noteRows, markedRows, mentionUnreadIds, prefRows] = await Promise.all([
     countInboxMessageUnreads(userId),
     prisma.conversation.findMany({
       where: { noteCommentThread: { isNot: null } },
@@ -193,10 +197,19 @@ export async function countUnreadInboxChats(userId: string): Promise<number> {
       where: { userId, markedUnread: true },
       select: { threadId: true },
     }),
+    mentionUnreadThreadIds(userId),
+    prisma.threadNotificationPref.findMany({
+      where: { userId },
+      select: { threadKey: true, level: true },
+    }),
   ]);
+  const threadLevels = new Map<string, string>();
+  for (const p of prefRows) threadLevels.set(p.threadKey, p.level);
   return unreadChatCountFromMaps({
     messageUnreads,
     noteCommentThreadIds: noteRows.map((r) => r.id),
     markedUnreadThreadIds: markedRows.map((r) => r.threadId),
+    mentionUnreadThreadIds: mentionUnreadIds,
+    threadLevels,
   });
 }

@@ -12,7 +12,17 @@ import { colors, radius, type } from "@/theme";
  * message (`LinkPreviewCard`). The phone asks the same panel route, which
  * caches the result, so both see the same summary.
  */
-export const LinkPreviewCard = memo(function LinkPreviewCard({ url, outgoing, width }: { url: string; outgoing: boolean; width: number }) {
+export const LinkPreviewCard = memo(function LinkPreviewCard({
+  url,
+  outgoing,
+  width,
+  onLongPress,
+}: {
+  url: string;
+  outgoing: boolean;
+  width: number;
+  onLongPress?: () => void;
+}) {
   const q = useQuery({
     queryKey: ["link-preview", url],
     queryFn: ({ signal }) => api.linkPreview(url, signal),
@@ -34,7 +44,11 @@ export const LinkPreviewCard = memo(function LinkPreviewCard({ url, outgoing, wi
   if (p.unavailable || (!title && !description && !p.image)) {
     // Bare chip, like the panel when metadata couldn't be fetched.
     return (
-      <Pressable onPress={() => void openUrl(url)} style={[styles.bare, { backgroundColor: outgoing ? colors.quoteBgOut : colors.quoteBgIn }]}>
+      <Pressable
+        onPress={() => void openUrl(url)}
+        onLongPress={onLongPress}
+        style={[styles.bare, { backgroundColor: outgoing ? colors.quoteBgOut : colors.quoteBgIn }]}
+      >
         <Ionicons name="link-outline" size={14} color={colors.textSecondary} />
         <Text style={styles.host} numberOfLines={1}>
           {host}
@@ -46,6 +60,7 @@ export const LinkPreviewCard = memo(function LinkPreviewCard({ url, outgoing, wi
   return (
     <Pressable
       onPress={() => void openUrl(url)}
+      onLongPress={onLongPress}
       accessibilityRole="link"
       accessibilityLabel={title || host}
       style={({ pressed }) => [styles.card, { width, backgroundColor: outgoing ? colors.quoteBgOut : colors.quoteBgIn }, pressed && { opacity: 0.8 }]}

@@ -11,18 +11,17 @@ import * as Device from "expo-device";
 import Constants from "expo-constants";
 import { getActiveThread } from "@/features/thread/active-thread";
 import { colors } from "@/theme";
+import {
+  shouldShowForegroundPush,
+  threadIdForPush,
+  type PushData,
+  type ThreadNotifyLevel,
+} from "./push-policy";
+
+export { threadIdForPush, type PushData };
 
 /** Must match the server (`MOBILE_PUSH_CHANNEL_ID`) and app.json `defaultChannel`. */
 export const CHANNEL_ID = "messages";
-
-/** What the server puts in `data` (see server `mobile-push-core.ts`). */
-export type PushData = {
-  kind?: "notification" | "badge";
-  url?: string;
-  threadId?: string;
-  tag?: string;
-  type?: string;
-};
 
 export function pushDataOf(n: Notifications.Notification | null | undefined): PushData {
   const raw = n?.request.content.data;
@@ -46,27 +45,23 @@ export function threadKeyFromTag(tag: unknown): string | null {
   return key || null;
 }
 
-/**
- * Where a tap should go. Chat pushes carry the thread key directly; other
- * kinds (deadlines, task comments) only have the panel URL, which maps onto a
- * chat where the app has one. Anything else lands on the Chats tab.
- */
-export function threadIdForPush(data: PushData): string | null {
-  if (data.threadId && /^(conv|project|task)-[\w-]{1,64}$/.test(data.threadId)) {
-    return data.threadId;
+const threadNotifyLevels = new Map<string, ThreadNotifyLevel>();
+
+/** Keep foreground banner policy aligned with each thread's notification preference. */
+export function setThreadNotificationLevels(
+  threads: { id: string; notifications?: ThreadNotifyLevel }[],
+): void {
+  threadNotifyLevels.clear();
+  for (const t of threads) {
+    if (t.notifications) threadNotifyLevels.set(t.id, t.notifications);
   }
-  const url = typeof data.url === "string" ? data.url : "";
-  const messages = /\/dashboard\/messages\/((?:conv|project|task)-[\w-]+)/.exec(url);
-  if (messages) return messages[1];
-  const task = /\/dashboard\/projects\/[\w-]+\/tasks\/([\w-]+)/.exec(url);
-  if (task) return `task-${task[1]}`;
-  return null;
 }
 
 /**
  * Foreground policy (the OS asks the app what to do while it is open):
  *  - the chat on screen → nothing; the message is already in view.
  *  - badge-only sync → just the badge.
+ *  - muted thread ("none") or non-mention in a "mentions" thread → suppress.
  *  - anything else → banner + sound, like a message from another chat in
  *    WhatsApp while you are inside a different one.
  */
@@ -74,15 +69,18 @@ export function installForegroundHandler(): void {
   Notifications.setNotificationHandler({
     handleNotification: async (notification) => {
       const data = pushDataOf(notification);
-      if (data.kind === "badge") {
-        return { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: true };
-      }
       const threadId = threadIdForPush(data);
-      const viewing = threadId !== null && getActiveThread() === threadId;
-      if (viewing) {
-        return { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false };
-      }
-      return { shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: true };
+      const decision = shouldShowForegroundPush({
+        data,
+        activeThreadId: getActiveThread(),
+        threadLevel: threadId ? (threadNotifyLevels.get(threadId) ?? "all") : "all",
+      });
+      return {
+        shouldShowBanner: decision.banner,
+        shouldShowList: decision.banner,
+        shouldPlaySound: decision.banner,
+        shouldSetBadge: decision.badge,
+      };
     },
   });
 }
