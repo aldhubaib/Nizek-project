@@ -338,8 +338,9 @@ function ActiveSprintsPanel({
   sprints: OpenSprint[];
   nowMs: number;
 }) {
+  const [showAll, setShowAll] = useState(false);
   const running = sprints.filter((s) => s.status === "ACTIVE");
-  const shown = running.slice(0, 5);
+  const shown = showAll ? running : running.slice(0, 5);
   const done = running.reduce((sum, s) => sum + s.done, 0);
   const total = running.reduce((sum, s) => sum + s.total, 0);
 
@@ -400,10 +401,23 @@ function ActiveSprintsPanel({
             );
           })}
 
-          {running.length > shown.length && (
-            <PanelFooter>
-              {plural(running.length - shown.length, "more running sprint")}
-            </PanelFooter>
+          {running.length > 5 && (
+            <div className="mt-m flex items-center justify-between border-t border-border/50 pt-m">
+              <span className="text-xs text-muted-foreground">
+                {showAll
+                  ? `Showing all ${running.length} active sprints`
+                  : plural(running.length - shown.length, "more running sprint")}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAll((v) => !v)}
+                className="app-touch-target inline-flex items-center rounded-md px-s py-xs text-primary transition-colors hover:bg-accent"
+              >
+                <span className="text-xs font-medium">
+                  {showAll ? "Show less" : `Show all ${running.length} active sprints`}
+                </span>
+              </button>
+            </div>
           )}
         </div>
       )}

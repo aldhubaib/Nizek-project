@@ -2,6 +2,8 @@ import { requireUser } from "@/lib/auth";
 import { isClientUser } from "@/lib/client-chat";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { activeProjectFilter } from "@/lib/project-filters";
+import { countUnreadInboxChats } from "@/lib/inbox-unread";
 import { PageHeader, PageName } from "@/components/page-header";
 import { PageBody } from "@/components/page-body";
 import { getManagerOverview } from "@/actions/overview";
@@ -60,9 +62,7 @@ export default async function DashboardPage({
       take: 20,
     }),
 
-    prisma.notification.count({
-      where: { recipientId: userId, read: false },
-    }),
+    countUnreadInboxChats(userId),
 
     prisma.projectMember.findMany({
       where: { userId },
@@ -95,7 +95,12 @@ export default async function DashboardPage({
     prisma.sprint.findMany({
       where: {
         status: "ACTIVE",
-        project: { members: { some: { userId } } },
+        project: {
+          AND: [
+            { members: { some: { userId } } },
+            activeProjectFilter(),
+          ],
+        },
       },
       select: {
         id: true,

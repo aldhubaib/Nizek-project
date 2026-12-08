@@ -17,6 +17,7 @@ import {
 } from "@/lib/notification-realtime-state";
 
 type NotificationStore = NotificationRealtimeState & {
+  inboxUnreadHydrated: boolean;
   setNotificationUnread: (count: number) => void;
   setInboxUnread: (count: number) => void;
   incrementNotification: () => void;
@@ -57,10 +58,12 @@ function asItems(list: NotificationDTO[] | NotificationItem[]): NotificationItem
 
 export const useNotificationStore = create<NotificationStore>((set) => ({
   ...initialNotificationRealtimeState,
+  inboxUnreadHydrated: false,
 
   setNotificationUnread: (count) =>
     set({ notificationUnread: Math.max(0, count) }),
-  setInboxUnread: (count) => set({ inboxUnread: Math.max(0, count) }),
+  setInboxUnread: (count) =>
+    set({ inboxUnread: Math.max(0, count), inboxUnreadHydrated: true }),
   incrementNotification: () =>
     set((s) => ({ notificationUnread: s.notificationUnread + 1 })),
   incrementInbox: () => set((s) => ({ inboxUnread: s.inboxUnread + 1 })),
@@ -102,5 +105,7 @@ export const useNotificationStore = create<NotificationStore>((set) => ({
         typeof counts.inboxUnread === "number"
           ? Math.max(0, counts.inboxUnread)
           : s.inboxUnread,
+      inboxUnreadHydrated:
+        typeof counts.inboxUnread === "number" ? true : s.inboxUnreadHydrated,
     })),
 }));
