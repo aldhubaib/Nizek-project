@@ -40,6 +40,7 @@ import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
@@ -1775,26 +1776,28 @@ export function ThreadChat({
             {threadKey ? (
               <>
                 <DropdownMenuSeparator />
-                <DropdownMenuLabel className="flex items-center gap-2 text-xs font-normal text-muted-foreground">
-                  {muted ? <BellOff className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />}
-                  Notify me about
-                </DropdownMenuLabel>
-                <DropdownMenuRadioGroup
-                  value={notifLevel}
-                  onValueChange={(v) => {
-                    if (isThreadNotificationLevel(v)) chooseNotifLevel(v);
-                  }}
-                >
-                  <DropdownMenuRadioItem value="all">
-                    <span className="flex-1">Every message</span>
-                  </DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem value="mentions">
-                    <span className="flex-1">Mentions only</span>
-                  </DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem value="none">
-                    <span className="flex-1">Off</span>
-                  </DropdownMenuRadioItem>
-                </DropdownMenuRadioGroup>
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel className="flex items-center gap-2 text-xs font-normal text-muted-foreground">
+                    {muted ? <BellOff className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />}
+                    Notify me about
+                  </DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    value={notifLevel}
+                    onValueChange={(v) => {
+                      if (isThreadNotificationLevel(v)) chooseNotifLevel(v);
+                    }}
+                  >
+                    <DropdownMenuRadioItem value="all">
+                      <span className="flex-1">Every message</span>
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="mentions">
+                      <span className="flex-1">Mentions only</span>
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="none">
+                      <span className="flex-1">Off</span>
+                    </DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuGroup>
               </>
             ) : null}
             {/* Clients have no sidebar, so their account lives here. */}

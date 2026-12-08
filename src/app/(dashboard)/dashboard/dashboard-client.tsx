@@ -15,6 +15,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { taskCode, TASK_STAGE_DOT, taskStageBadge } from "@/lib/task-label";
 import { TaskTypeBadge, formatMinutes } from "@/components/project/sprint-task-row";
 import { cn } from "@/lib/utils";
+import { useUnreadStore } from "@/store/unread";
 import { useEffect, useState } from "react";
 
 interface MyTask {
@@ -304,12 +305,17 @@ export function DashboardClient({
 }: Props) {
   const nowMs = new Date(nowIso).getTime();
   const [greeting, setGreeting] = useState("Hello");
+  const [showAllSprints, setShowAllSprints] = useState(false);
+  const storeInboxUnread = useUnreadStore((s) => s.inboxUnread);
+  const inboxUnreadHydrated = useUnreadStore((s) => s.inboxUnreadHydrated);
+  const liveUnreadCount = inboxUnreadHydrated ? storeInboxUnread : unreadCount;
   useEffect(() => {
     setGreeting(getGreeting());
   }, []);
   const totalTasks = myTasks.length;
   const inDev = stageBreakdown["IN_DEVELOPMENT"] ?? 0;
   const inReview = stageBreakdown["INTERNAL_REVIEW"] ?? 0;
+  const visibleSprints = showAllSprints ? activeSprints : activeSprints.slice(0, 6);
 
   return (
     // No page padding here: this is the top half of the dashboard and the page
@@ -331,7 +337,7 @@ export function DashboardClient({
         <StatCard label="In development" value={inDev} icon={Flame} color="text-sky-400" bg="bg-sky-400/15" />
         <StatCard label="In review" value={inReview} icon={Clock} color="text-orange" bg="bg-orange/15" />
         <Link href="/dashboard/messages">
-          <StatCard label="Unread messages" value={unreadCount} icon={Inbox} color="text-purple" bg="bg-purple/15" pulse={unreadCount > 0} />
+          <StatCard label="Unread messages" value={liveUnreadCount} icon={Inbox} color="text-purple" bg="bg-purple/15" pulse={liveUnreadCount > 0} />
         </Link>
       </div>
 
@@ -352,13 +358,32 @@ export function DashboardClient({
           <CardTitle>Active Sprints</CardTitle>
           {activeSprints.length > 0 ? (
             <div className="grid gap-3 sm:grid-cols-2">
-              {activeSprints.slice(0, 6).map((s) => (
+              {visibleSprints.map((s) => (
                 <SprintMiniCard key={s.id} sprint={s} nowMs={nowMs} />
               ))}
               {activeSprints.length > 6 && (
-                <p className="col-span-full text-xs text-muted-foreground">
-                  +{activeSprints.length - 6} more sprints
-                </p>
+                <div className="col-span-full flex items-center justify-between pt-xs">
+                  {!showAllSprints ? (
+                    <span className="text-xs text-muted-foreground">
+                      +{activeSprints.length - 6} more sprints
+                    </span>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      Showing all {activeSprints.length} active sprints
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowAllSprints((v) => !v)}
+                    className="app-touch-target inline-flex items-center rounded-md px-s py-xs text-primary transition-colors hover:bg-accent"
+                  >
+                    <span className="text-xs font-medium">
+                      {showAllSprints
+                        ? "Show less"
+                        : `Show all ${activeSprints.length} active sprints`}
+                    </span>
+                  </button>
+                </div>
               )}
             </div>
           ) : (
