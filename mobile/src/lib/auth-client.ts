@@ -59,9 +59,20 @@ export async function signInWithGoogle(): Promise<{ ok: boolean; error?: string 
   if (result.error) {
     return { ok: false, error: result.error.message ?? "Sign-in failed" };
   }
-  const session = await authClient.getSession();
   invalidateSessionCookieCache();
-  return { ok: Boolean(session.data?.user) };
+  let session = await authClient.getSession();
+  if (!session.data?.user) {
+    // Brief retry in case the native secure store / cookie just landed.
+    await new Promise((r) => setTimeout(r, 250));
+    invalidateSessionCookieCache();
+    session = await authClient.getSession();
+  }
+  if (session.data?.user) return { ok: true };
+  if (session.error?.message) return { ok: false, error: session.error.message };
+  return {
+    ok: false,
+    error: "Sign-in didn't finish. Make sure you select your Nizek Google account and try again.",
+  };
 }
 
 /**

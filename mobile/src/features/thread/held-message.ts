@@ -1,4 +1,4 @@
-import type { Message } from "@/lib/types";
+import type { Message, ReplyPreview } from "@/lib/types";
 import type { ReceiptState } from "@/lib/read-receipts";
 import type { Card } from "./cards";
 
@@ -12,7 +12,7 @@ export type HeldBubble = {
   showAuthor: boolean;
   tail: boolean;
   gutter: boolean;
-  replyTo: Message | null;
+  replyTo: Message | ReplyPreview | null;
   receipt: ReceiptState | "pending" | "failed" | null;
   showTaskRef: boolean;
   /** The bubble was already opened with Read more, so the preview must stay open. */

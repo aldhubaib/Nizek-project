@@ -1,7 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
-  clearPreloadedSource,
-  preload,
   setAudioModeAsync,
   useAudioPlayer,
   type AudioPlayer,
@@ -75,7 +73,6 @@ class Engine {
   private loaded = false;
   private pendingFraction: number | null = null;
   private queues: Queue[] = [];
-  private preloaded: string | null = null;
   private listeners = new Set<() => void>();
 
   attach = (player: AudioPlayer) => {
@@ -146,7 +143,6 @@ class Engine {
     const known = durationMs ?? found?.item.durationMs ?? voiceMemory.duration(url);
     this.snap = { ...IDLE, current: true, duration: known ? known / 1000 : 0 };
     this.syncActive();
-    if (this.preloaded === url) this.preloaded = null;
     player.replace({ uri: url });
     player.setPlaybackRate(voiceMemory.rate(), "high");
     for (const l of this.listeners) l();
@@ -167,7 +163,6 @@ class Engine {
       player.play();
     }
     this.set({ playing: true, loading: !this.loaded, error: null });
-    this.preloadNext();
   }
 
   private nextOf(url: string): QueueItem | null {
@@ -177,20 +172,12 @@ class Engine {
     return at >= 0 ? (found.items[at + 1] ?? null) : null;
   }
 
-  private preloadNext() {
-    if (!this.url) return;
-    const next = this.nextOf(this.url);
-    if (!next || !/^https?:/i.test(next.url) || this.preloaded === next.url) return;
-    if (this.preloaded) void clearPreloadedSource({ uri: this.preloaded }).catch(() => {});
-    this.preloaded = next.url;
-    void preload({ uri: next.url }).catch(() => {});
-  }
-
   onStatus = (s: AudioStatus) => {
     const player = this.player;
     if (!player || !this.url) return;
     const duration = Number.isFinite(s.duration) && s.duration > 0 ? s.duration : this.snap.duration;
     if (s.duration > 0 && Number.isFinite(s.duration)) voiceMemory.setDuration(this.url, s.duration * 1000);
+    const justLoaded = s.isLoaded && !this.loaded;
     if (s.isLoaded) this.loaded = true;
 
     if (s.didJustFinish) {
@@ -203,6 +190,10 @@ class Engine {
         this.start();
       }
       return;
+    }
+
+    if (justLoaded && this.want && !s.playing && !s.error) {
+      player.play();
     }
 
     if (this.loaded && this.pendingFraction != null && duration > 0) {

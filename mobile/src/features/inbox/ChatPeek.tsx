@@ -19,15 +19,31 @@ import { formatBubbleTime, formatDayChip } from "@/lib/format";
 import type { InboxThread, Message } from "@/lib/types";
 import { colors, radius, space, type } from "@/theme";
 import { motionEnter, motionExit } from "@/theme/motion";
+import { isVideoAttachment } from "@/features/thread/cards";
+import { isVoiceAttachment } from "@/features/voice/VoiceMessage";
 import { peekAnchor, peekNeedsOlder, type PeekAnchor } from "./peek-anchor";
 
 const OLDER_CAP = 3;
 
+function formatVoiceClock(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
 function peekText(message: Message): string {
   const text = message.body.trim();
   if (text) return text;
-  if (message.attachments.some((item) => item.isImage)) return "Photo";
-  if (message.attachments.length > 0) return "Attachment";
+  const first = message.attachments[0];
+  if (first) {
+    if (isVoiceAttachment(first)) {
+      return first.durationMs ? `🎤 Voice message (${formatVoiceClock(first.durationMs)})` : "🎤 Voice message";
+    }
+    if (first.isImage) return "📷 Photo";
+    if (isVideoAttachment(first)) return "🎬 Video";
+    return first.name ? `📎 ${first.name}` : "📎 Attachment";
+  }
   return "Message";
 }
 

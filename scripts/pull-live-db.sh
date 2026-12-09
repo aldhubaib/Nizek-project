@@ -28,7 +28,7 @@ PG_HOST="${PG_HOST:-localhost}"
 PG_PORT="${PG_PORT:-5433}"
 PG_DB="${PG_DB:-nizek_live}"
 PG_USER="${PG_USER:-$USER}"
-RAILWAY_DB_SERVICE="${RAILWAY_DB_SERVICE:-Postgres}"
+RAILWAY_DB_SERVICE="${RAILWAY_DB_SERVICE:-Postgres-EU}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

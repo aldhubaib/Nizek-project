@@ -16,7 +16,7 @@ import { api } from "@/lib/api";
 import { onBeforeSignOut } from "@/lib/auth-client";
 import { APP_VERSION } from "@/lib/config";
 import type { InboxThread, UserEvent } from "@/lib/types";
-import { INBOX_QUERY_KEY, unreadChatCount } from "@/features/inbox/useInbox";
+import { INBOX_QUERY_KEY, unreadAppBadgeCount } from "@/features/inbox/useInbox";
 import { getActiveThread } from "@/features/thread/active-thread";
 import { useChannel, useRealtime, userChannel } from "@/realtime/centrifugo";
 import { getDeviceId } from "./device-id";
@@ -236,7 +236,7 @@ function useBadgeAndDismissal(memberId: string) {
   useEffect(() => {
     if (!threads) return;
     setThreadNotificationLevels(threads);
-    const total = unreadChatCount(threads);
+    const total = unreadAppBadgeCount(threads);
     void setBadge(total);
     const read = threads.filter((t) => (t.unread ?? 0) === 0).map((t) => t.id);
     void dismissThreadNotifications(read);
@@ -266,7 +266,7 @@ function useBadgeAndDismissal(memberId: string) {
       // the cache now, and again when the inbox refetch lands.
       forgetBadge();
       const cached = queryClient.getQueryData<InboxThread[]>(INBOX_QUERY_KEY);
-      if (cached) void setBadge(unreadChatCount(cached));
+      if (cached) void setBadge(unreadAppBadgeCount(cached));
     });
     return () => sub.remove();
   }, [queryClient]);

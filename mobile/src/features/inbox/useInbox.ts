@@ -14,7 +14,7 @@ import { useChannel, useRealtime, userChannel } from "@/realtime/centrifugo";
 import { getActiveThread } from "@/features/thread/active-thread";
 import { unreadChatCount } from "./unread-count";
 
-export { inboxAttention, unreadChatCount } from "./unread-count";
+export { inboxAttention, unreadAppBadgeCount, unreadChatCount } from "./unread-count";
 
 export const INBOX_QUERY_KEY = ["inbox"] as const;
 

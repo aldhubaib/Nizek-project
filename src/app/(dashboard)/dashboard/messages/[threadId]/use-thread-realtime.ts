@@ -255,6 +255,7 @@ export function useThreadRealtime({
             attachments: m.attachments ?? [],
             reactions: [],
             replyToId: m.replyToId ?? null,
+            replyTo: m.replyTo ?? null,
             kind: m.kind,
             task: m.task ?? null,
             mentions: m.mentions ?? [],

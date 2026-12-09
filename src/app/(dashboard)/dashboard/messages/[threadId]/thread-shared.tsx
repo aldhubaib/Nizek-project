@@ -6,6 +6,7 @@ import type {
   MessageAttachment,
   MessageTaskRef,
   ReactionSummary,
+  ReplyPreview,
 } from "@/actions/messages";
 import {
   deadlineReminderPreview,
@@ -31,6 +32,7 @@ export type ChatMessage = {
   attachments: MessageAttachment[];
   reactions: ReactionSummary[];
   replyToId?: string | null;
+  replyTo?: ReplyPreview | null;
   kind?: string;
   /** Task this message belongs to — rendered as a reference card in project channels. */
   task?: MessageTaskRef | null;
@@ -82,13 +84,13 @@ export function isCardMessage(m: ChatMessage) {
  * Cards keep an encoded payload in `body`, so quoting `body` as it stands would
  * hand the reader a blob of JSON.
  */
-export function messageQuoteText(m: ChatMessage): string {
-  if (m.noteActivity) return noteActivityPreview(m.noteActivity);
-  if (m.clientIssue) return clientIssuePreview(m.clientIssue);
-  if (m.noteComment) return noteCommentPreview(m.noteComment);
-  if (m.taskComment) return taskCommentPreview(m.taskComment);
-  if (m.proofBypass) return proofBypassPreview(m.proofBypass);
-  if (m.deadlineReminder) return deadlineReminderPreview(m.deadlineReminder);
+export function messageQuoteText(m: ChatMessage | ReplyPreview): string {
+  if ("noteActivity" in m && m.noteActivity) return noteActivityPreview(m.noteActivity);
+  if ("clientIssue" in m && m.clientIssue) return clientIssuePreview(m.clientIssue);
+  if ("noteComment" in m && m.noteComment) return noteCommentPreview(m.noteComment);
+  if ("taskComment" in m && m.taskComment) return taskCommentPreview(m.taskComment);
+  if ("proofBypass" in m && m.proofBypass) return proofBypassPreview(m.proofBypass);
+  if ("deadlineReminder" in m && m.deadlineReminder) return deadlineReminderPreview(m.deadlineReminder);
   return m.body;
 }
 

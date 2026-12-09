@@ -47,7 +47,14 @@ export function MediaViewer({
   onClose: () => void;
 }) {
   return (
-    <Modal visible={Boolean(open)} transparent animationType="fade" statusBarTranslucent onRequestClose={onClose}>
+    <Modal
+      visible={Boolean(open)}
+      transparent
+      animationType="fade"
+      statusBarTranslucent
+      supportedOrientations={["portrait", "landscape", "landscape-left", "landscape-right"]}
+      onRequestClose={onClose}
+    >
       <View style={styles.screen}>
         {open ? (
           <ViewerBody key={`${open.message.id}:${open.index}`} open={open} context={context} memberId={memberId} onClose={onClose} />
@@ -77,6 +84,13 @@ function ViewerBody({
   const current = media[index] ?? media[0];
   const actions = useViewerActions(current);
   const many = media.length > 1;
+
+  // Keep the active page centered when rotating between portrait and landscape.
+  useEffect(() => {
+    if (many && index > 0) {
+      listRef.current?.scrollToOffset({ offset: width * index, animated: false });
+    }
+  }, [width, many, index]);
 
   const goTo = (next: number) => {
     const clamped = Math.max(0, Math.min(media.length - 1, next));

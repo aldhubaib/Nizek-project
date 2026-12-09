@@ -140,8 +140,50 @@ function VideoPoster({ url }: { url: string }) {
   );
 }
 
+type DocStyle = {
+  label: string;
+  extLabel: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  tint: string;
+  tintBg: string;
+};
+
+function docStyleFor(file: Attachment): DocStyle {
+  const ext = fileExtension(file.name).toLowerCase();
+  const mime = (file.contentType ?? "").toLowerCase();
+  if (ext === "pdf" || mime === "application/pdf") {
+    return { label: "PDF Document", extLabel: "PDF", icon: "document-text", tint: "#FF453A", tintBg: "rgba(255, 69, 58, 0.16)" };
+  }
+  if (["doc", "docx", "rtf", "pages", "odt"].includes(ext) || mime.includes("word")) {
+    return { label: "Word Document", extLabel: ext.toUpperCase() || "DOC", icon: "document", tint: "#0A84FF", tintBg: "rgba(10, 132, 255, 0.16)" };
+  }
+  if (["xls", "xlsx", "csv", "numbers", "ods"].includes(ext) || mime.includes("spreadsheet") || mime.includes("excel")) {
+    return { label: "Spreadsheet", extLabel: ext.toUpperCase() || "XLS", icon: "grid", tint: "#30D158", tintBg: "rgba(48, 209, 88, 0.16)" };
+  }
+  if (["ppt", "pptx", "key", "odp"].includes(ext) || mime.includes("presentation") || mime.includes("powerpoint")) {
+    return { label: "Presentation", extLabel: ext.toUpperCase() || "PPT", icon: "easel", tint: "#FF9F0A", tintBg: "rgba(255, 159, 10, 0.16)" };
+  }
+  if (["zip", "rar", "7z", "tar", "gz", "tgz"].includes(ext) || mime.includes("zip") || mime.includes("archive")) {
+    return { label: "Archive", extLabel: ext.toUpperCase() || "ZIP", icon: "archive", tint: "#BF5AF2", tintBg: "rgba(191, 90, 242, 0.16)" };
+  }
+  if (["json", "xml", "yml", "yaml", "ts", "tsx", "js", "jsx", "py", "md", "txt", "html", "css", "sql", "sh"].includes(ext) || mime.startsWith("text/")) {
+    return { label: "Text / Code", extLabel: ext.toUpperCase() || "TXT", icon: "code-slash", tint: "#64D2FF", tintBg: "rgba(100, 210, 255, 0.16)" };
+  }
+  if (["fig", "sketch", "psd", "ai", "svg", "eps"].includes(ext)) {
+    return { label: "Design File", extLabel: ext.toUpperCase() || "FILE", icon: "color-palette", tint: "#FF375F", tintBg: "rgba(255, 55, 95, 0.16)" };
+  }
+  return {
+    label: ext ? `${ext.toUpperCase()} File` : "Document",
+    extLabel: ext.toUpperCase() || "FILE",
+    icon: "document-outline",
+    tint: colors.textSecondary,
+    tintBg: "rgba(255, 255, 255, 0.08)",
+  };
+}
+
 function FileCard({ file, outgoing }: { file: Attachment; outgoing: boolean }) {
   const [busy, setBusy] = useState<"preview" | "share" | null>(null);
+  const doc = docStyleFor(file);
 
   const onPreview = async () => {
     if (busy) return;
@@ -183,11 +225,16 @@ function FileCard({ file, outgoing }: { file: Attachment; outgoing: boolean }) {
         accessibilityLabel={`Open ${file.name}`}
         style={({ pressed }) => [styles.fileMain, pressed && { opacity: 0.7 }]}
       >
-        <View style={styles.fileIcon}>
+        <View style={[styles.fileIcon, { backgroundColor: doc.tintBg }]}>
           {busy === "preview" ? (
-            <ActivityIndicator size="small" color={colors.textPrimary} />
+            <ActivityIndicator size="small" color={doc.tint} />
           ) : (
-            <Ionicons name="document-text" size={22} color={colors.textPrimary} />
+            <>
+              <Ionicons name={doc.icon} size={20} color={doc.tint} />
+              <Text style={[styles.fileExtBadge, { color: doc.tint }]} numberOfLines={1} allowFontScaling={false}>
+                {doc.extLabel.slice(0, 4)}
+              </Text>
+            </>
           )}
         </View>
         <View style={{ flex: 1 }}>
@@ -195,7 +242,7 @@ function FileCard({ file, outgoing }: { file: Attachment; outgoing: boolean }) {
             {file.name}
           </Text>
           <Text style={styles.fileMeta} numberOfLines={1}>
-            {[formatBytes(file.sizeBytes), fileExtension(file.name)].filter(Boolean).join(" · ")}
+            {[doc.label, formatBytes(file.sizeBytes)].filter(Boolean).join(" · ")}
           </Text>
         </View>
       </Pressable>
@@ -261,12 +308,19 @@ const styles = StyleSheet.create({
     gap: space.sm,
   },
   fileIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 48,
+    borderRadius: radius.sm,
     backgroundColor: "rgba(255,255,255,0.08)",
     alignItems: "center",
     justifyContent: "center",
+    gap: 1,
+  },
+  fileExtBadge: {
+    fontSize: 9,
+    lineHeight: 11,
+    fontWeight: "800",
+    letterSpacing: 0.3,
   },
   fileName: { ...type.subhead, color: colors.textPrimary },
   fileMeta: { ...type.footnote, color: colors.textSecondary, marginTop: 2 },

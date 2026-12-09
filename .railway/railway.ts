@@ -74,85 +74,97 @@ export default defineRailway((ctx) => {
 
   const webUrl = prod ? `https://${PRODUCTION.web}` : `https://${STAGING.web}`;
   const centrifugoWs = `wss://${prod ? PRODUCTION.centrifugo : STAGING.centrifugo}/connection/websocket`;
-  const dbRegion = prod ? "us-west2" : "europe-west4";
-  const region = prod ? "us-west2" : "europe-west4-drams3a";
+  const appRegion = "europe-west4-drams3a";
 
   // ---------------------------------------------------------------- databases
 
-  // Centrifugo's engine (pub/sub + presence + history).
-  const redisRealtime = redis("Redis", { region });
-  redisRealtime.deploy = {
-    startCommand:
-      '/bin/sh -c "rm -rf $RAILWAY_VOLUME_MOUNT_PATH/lost+found/ && exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save 60 1 --dir $RAILWAY_VOLUME_MOUNT_PATH"',
-  };
-  redisRealtime.networking = { privateNetworkEndpoint: "redis" };
+  const dbResources = [];
+  let activeDb;
+  let activeRedisRealtime;
+  let activeRedisQueue;
 
-  // The app's Redis: BullMQ push queue and caches (web + worker).
-  const redisQueue = redis("Redis-FBd5", { region });
-  redisQueue.deploy = {
-    startCommand:
-      '/bin/sh -c "rm -rf $RAILWAY_VOLUME_MOUNT_PATH/lost+found/ && exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save 60 1 --dir $RAILWAY_VOLUME_MOUNT_PATH"',
-  };
-  redisQueue.networking = { privateNetworkEndpoint: "redis-fbd5" };
-
-  const db = postgres("Postgres", { region: dbRegion });
-  // The TCP proxy gives DATABASE_PUBLIC_URL, used by scripts/pull-live-db.sh
-  // (read only) and scripts/load-staging-db.sh.
-  db.networking = { privateNetworkEndpoint: "postgres", tcpProxies: { "5432": {} } };
-
-  // Volume sizes are what each environment was created with (staging was
-  // duplicated with 50 GB volumes; volumes can grow but not shrink). Railway
-  // bills volumes by the space actually used.
-  const volumeAlerts = { usage: { "80": {}, "95": {}, "100": {} } };
-  const volumeSizeMB = prod ? 5000 : 50000;
-  const redisRealtimeVolume = volume("redis-volume", {
-    alerts: volumeAlerts,
-    allowOnlineResize: true,
-    region,
-    sizeMB: volumeSizeMB,
-  });
-  const redisQueueVolume = volume("redis-volume-MBV4", {
-    alerts: volumeAlerts,
-    allowOnlineResize: true,
-    region,
-    sizeMB: volumeSizeMB,
-  });
-  const postgresVolume = volume("postgres-volume", {
-    alerts: volumeAlerts,
-    allowOnlineResize: true,
-    region,
-    sizeMB: volumeSizeMB,
-  });
-
-  // Parallel EU databases for production. Old US databases (db, redisRealtime,
-  // redisQueue) stay untouched in us-west2 as a 48-hour rollback safety net.
-  const euResources = [];
-  let activeDb = db;
-  let activeRedisRealtime = redisRealtime;
-  let activeRedisQueue = redisQueue;
-  const appRegion = "europe-west4-drams3a";
   if (prod) {
     const dbEu = postgres("Postgres-EU", { region: "europe-west4" });
     dbEu.networking = { privateNetworkEndpoint: "postgres-eu", tcpProxies: { "5432": {} } };
 
-    const redisRealtimeEu = redis("Redis-EU", { region: "europe-west4-drams3a" });
+    const redisRealtimeEu = redis("Redis-EU", { region: appRegion });
     redisRealtimeEu.deploy = {
       startCommand:
         '/bin/sh -c "rm -rf $RAILWAY_VOLUME_MOUNT_PATH/lost+found/ && exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save 60 1 --dir $RAILWAY_VOLUME_MOUNT_PATH"',
     };
     redisRealtimeEu.networking = { privateNetworkEndpoint: "redis-eu" };
 
-    const redisQueueEu = redis("Redis-Queue-EU", { region: "europe-west4-drams3a" });
+    const redisQueueEu = redis("Redis-Queue-EU", { region: appRegion });
     redisQueueEu.deploy = {
       startCommand:
         '/bin/sh -c "rm -rf $RAILWAY_VOLUME_MOUNT_PATH/lost+found/ && exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save 60 1 --dir $RAILWAY_VOLUME_MOUNT_PATH"',
     };
     redisQueueEu.networking = { privateNetworkEndpoint: "redis-queue-eu" };
 
-    euResources.push(dbEu, redisRealtimeEu, redisQueueEu);
+    dbResources.push(dbEu, redisRealtimeEu, redisQueueEu);
     activeDb = dbEu;
     activeRedisRealtime = redisRealtimeEu;
     activeRedisQueue = redisQueueEu;
+  } else {
+    const dbRegion = "europe-west4";
+    const region = appRegion;
+
+    // Centrifugo's engine (pub/sub + presence + history).
+    const redisRealtime = redis("Redis", { region });
+    redisRealtime.deploy = {
+      startCommand:
+        '/bin/sh -c "rm -rf $RAILWAY_VOLUME_MOUNT_PATH/lost+found/ && exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save 60 1 --dir $RAILWAY_VOLUME_MOUNT_PATH"',
+    };
+    redisRealtime.networking = { privateNetworkEndpoint: "redis" };
+
+    // The app's Redis: BullMQ push queue and caches (web + worker).
+    const redisQueue = redis("Redis-FBd5", { region });
+    redisQueue.deploy = {
+      startCommand:
+        '/bin/sh -c "rm -rf $RAILWAY_VOLUME_MOUNT_PATH/lost+found/ && exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save 60 1 --dir $RAILWAY_VOLUME_MOUNT_PATH"',
+    };
+    redisQueue.networking = { privateNetworkEndpoint: "redis-fbd5" };
+
+    const db = postgres("Postgres", { region: dbRegion });
+    // The TCP proxy gives DATABASE_PUBLIC_URL, used by scripts/pull-live-db.sh
+    // (read only) and scripts/load-staging-db.sh.
+    db.networking = { privateNetworkEndpoint: "postgres", tcpProxies: { "5432": {} } };
+
+    // Volume sizes are what each environment was created with (staging was
+    // duplicated with 50 GB volumes; volumes can grow but not shrink). Railway
+    // bills volumes by the space actually used.
+    const volumeAlerts = { usage: { "80": {}, "95": {}, "100": {} } };
+    const volumeSizeMB = 50000;
+    const redisRealtimeVolume = volume("redis-volume", {
+      alerts: volumeAlerts,
+      allowOnlineResize: true,
+      region,
+      sizeMB: volumeSizeMB,
+    });
+    const redisQueueVolume = volume("redis-volume-MBV4", {
+      alerts: volumeAlerts,
+      allowOnlineResize: true,
+      region,
+      sizeMB: volumeSizeMB,
+    });
+    const postgresVolume = volume("postgres-volume", {
+      alerts: volumeAlerts,
+      allowOnlineResize: true,
+      region,
+      sizeMB: volumeSizeMB,
+    });
+
+    dbResources.push(
+      db,
+      redisRealtime,
+      redisQueue,
+      postgresVolume,
+      redisRealtimeVolume,
+      redisQueueVolume,
+    );
+    activeDb = db;
+    activeRedisRealtime = redisRealtime;
+    activeRedisQueue = redisQueue;
   }
 
   // ------------------------------------------------------------------- web app
@@ -306,17 +318,11 @@ export default defineRailway((ctx) => {
     // the SDK's types (3.16) do not declare it yet, hence the spread.
     ...({ variables: { managed: true } } as object),
     resources: [
-      db,
-      redisRealtime,
-      redisQueue,
-      postgresVolume,
-      redisRealtimeVolume,
-      redisQueueVolume,
+      ...dbResources,
       web,
       worker,
       centrifugo,
       deadlineReminders,
-      ...euResources,
     ],
   });
 });

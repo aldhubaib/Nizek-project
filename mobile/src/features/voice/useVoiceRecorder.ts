@@ -14,7 +14,7 @@ import { meteringToLevel, summarizeLevels } from "./waveform";
 /** Same cap as the web panel (10 minutes). */
 export const MAX_VOICE_MS = 10 * 60 * 1000;
 /** Shorter than this is a slip of the finger, not a message. */
-const MIN_VOICE_MS = 800;
+const MIN_VOICE_MS = 1000;
 /** One level sample per tick: drives the live bars and the stored waveform. */
 const TICK_MS = 80;
 /** Live bars kept for the recording strip. */
