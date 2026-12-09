@@ -5,7 +5,7 @@
     "version": "1.0.1",
     "scheme": "nizek",
     "platforms": ["ios", "android"],
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#000000",
@@ -71,6 +71,12 @@
       ],
       "expo-asset",
       "expo-video",
+      [
+        "expo-screen-orientation",
+        {
+          "initialOrientation": "PORTRAIT_UP"
+        }
+      ],
       [
         "expo-media-library",
         {
