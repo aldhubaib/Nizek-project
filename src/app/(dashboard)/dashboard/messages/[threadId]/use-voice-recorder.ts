@@ -118,7 +118,7 @@ export function useVoiceRecorder({ onSend }: { onSend: (file: File, voice?: Voic
           (recordStartedAtRef.current ? Date.now() - recordStartedAtRef.current : 0);
         const voice: VoiceMeta = { durationMs, waveform: summarizeVoiceLevels(levelsRef.current) };
         cleanupRecordingResources();
-        if (!discardRecordingRef.current && recordChunksRef.current.length > 0) {
+        if (!discardRecordingRef.current && durationMs >= 1000 && recordChunksRef.current.length > 0) {
           const type = rec.mimeType || mimeType || "audio/webm";
           const ext = type.includes("mp4") ? "m4a" : type.includes("ogg") ? "ogg" : "webm";
           const stamp = new Date();

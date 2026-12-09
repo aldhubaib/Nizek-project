@@ -576,7 +576,7 @@ export default function ChatScreen() {
                   showAuthor={isGroup && !outgoing}
                   gutter={isGroup && !outgoing}
                   tail
-                  replyTo={m.replyToId ? (byIdRef.current.get(m.replyToId) ?? null) : null}
+                  replyTo={m.replyToId ? (t.byId.get(m.replyToId) ?? m.replyTo ?? null) : null}
                   receipt={null}
                   memberId={memberId}
                   showTaskRef={showTaskRef}
@@ -628,7 +628,7 @@ export default function ChatScreen() {
               outgoing
               showAuthor={false}
               tail={item.tail}
-              replyTo={o.replyToId ? (byIdRef.current.get(o.replyToId) ?? null) : null}
+              replyTo={o.replyToId ? (t.byId.get(o.replyToId) ?? null) : null}
               receipt={o.status === "failed" ? "failed" : "pending"}
               memberId={memberId}
               onLongPress={() => onPendingPress(o.localId, o.status === "failed", o.error)}
@@ -674,7 +674,7 @@ export default function ChatScreen() {
                   showAuthor={item.showAuthor}
                   gutter={isGroup && !item.outgoing}
                   tail={item.tail}
-                  replyTo={m.replyToId ? (byIdRef.current.get(m.replyToId) ?? null) : null}
+                  replyTo={m.replyToId ? (t.byId.get(m.replyToId) ?? m.replyTo ?? null) : null}
                   receipt={item.receipt}
                   memberId={memberId}
                   showTaskRef={showTaskRef}
@@ -705,6 +705,7 @@ export default function ChatScreen() {
       startReply,
       searchQuery,
       search.activeId,
+      t.byId,
     ],
   );
 
@@ -887,7 +888,7 @@ export default function ChatScreen() {
         return (
           <MessageInfoModal
             message={infoMsg}
-            replyTo={infoMsg?.replyToId ? (t.byId.get(infoMsg.replyToId) ?? null) : null}
+            replyTo={infoMsg?.replyToId ? (t.byId.get(infoMsg.replyToId) ?? infoMsg.replyTo ?? null) : null}
             memberId={t.memberId}
             peerMemberIds={t.meta?.peerMemberIds ?? []}
             memberNames={t.meta?.memberNames ?? {}}
@@ -1031,10 +1032,9 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     flexDirection: "row",
-    justifyContent: "flex-end",
+    justifyContent: "center",
     alignItems: "center",
     gap: space.sm,
-    paddingRight: space.md,
   },
   mentionGlyph: { ...type.title, color: colors.primary },
   dateFloat: { position: "absolute", left: 0, right: 0, alignItems: "center" },

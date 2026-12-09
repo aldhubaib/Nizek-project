@@ -34,6 +34,7 @@ import { encodeMentions, type Mentionable } from "@/lib/mentions";
 import { useChannel, useRealtime, useTyping } from "@/realtime/centrifugo";
 import { noteLocalRead, patchInboxCache, sortThreads } from "@/features/inbox/useInbox";
 import { reactionExcerpt, reactionPreviewLine } from "@/lib/reaction-preview";
+import { formatVoiceClock } from "@/features/voice/waveform";
 import { useActiveThreadHeartbeat } from "@/features/push/useActiveThreadHeartbeat";
 
 export type LocalFile = {
@@ -75,6 +76,7 @@ function fromSent(m: SentMessage & { updatedAt?: string; edited?: boolean }): Me
     updatedAt: m.updatedAt ?? m.createdAt,
     edited: m.edited ?? false,
     replyToId: m.replyToId ?? null,
+    replyTo: m.replyTo ?? null,
     attachments: m.attachments ?? [],
     reactions: [],
     kind: m.kind,
@@ -435,7 +437,15 @@ export function useThread(threadId: string, focusMessageId?: string) {
       const first = m.attachments[0];
       const preview =
         m.body.trim() ||
-        (first ? (first.durationMs != null ? "🎤 Voice message" : `📎 ${first.name}`) : "");
+        (first
+          ? first.durationMs != null
+            ? first.durationMs > 0
+              ? `🎤 Voice message (${formatVoiceClock(first.durationMs)})`
+              : "🎤 Voice message"
+            : first.isImage
+              ? "📷 Photo"
+              : `📎 ${first.name}`
+          : "");
       if (preview) bumpInboxPreview(preview, "You", m.createdAt);
     },
     [threadId, updateOutbox, bumpInboxPreview],
@@ -597,7 +607,16 @@ export function useThread(threadId: string, focusMessageId?: string) {
       updateOutbox((prev) => [...prev, item]);
       const first = input.files[0];
       bumpInboxPreview(
-        text || (first ? (first.durationMs != null ? "🎤 Voice message" : `📎 ${first.name}`) : ""),
+        text ||
+          (first
+            ? first.durationMs != null
+              ? first.durationMs > 0
+                ? `🎤 Voice message (${formatVoiceClock(first.durationMs)})`
+                : "🎤 Voice message"
+              : first.isImage
+                ? "📷 Photo"
+                : `📎 ${first.name}`
+            : ""),
       );
       void deliver(item);
     },

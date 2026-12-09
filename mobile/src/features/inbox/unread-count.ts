@@ -24,3 +24,20 @@ export function unreadChatCount(
     return sum + 1;
   }, 0);
 }
+
+/**
+ * Chats that count toward the out-app OS icon badge. Same notification-level
+ * rules as `unreadChatCount`, except manual "mark unread" reminders do NOT
+ * increment the out-app red badge.
+ */
+export function unreadAppBadgeCount(
+  threads: Pick<InboxThread, "unread" | "notifications" | "mentionUnread">[],
+): number {
+  return threads.reduce((sum, thread) => {
+    const level = thread.notifications ?? "all";
+    if (level === "none") return sum;
+    if (thread.unread <= 0) return sum;
+    if (level === "mentions" && !thread.mentionUnread) return sum;
+    return sum + 1;
+  }, 0);
+}

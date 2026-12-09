@@ -258,6 +258,13 @@ async function loadMobileThreadMeta(
       loadPeerCursors(threadId, user.id, peerReads, peerDeliveries),
     ]);
     if (!convo) throw notFound();
+    const participantIdSet = new Set(convo.participants.map((p) => p.member.id));
+    for (const key of Object.keys(peerReads)) {
+      if (!participantIdSet.has(key)) delete peerReads[key];
+    }
+    for (const key of Object.keys(peerDeliveries)) {
+      if (!participantIdSet.has(key)) delete peerDeliveries[key];
+    }
     for (const p of convo.participants) {
       memberNames[p.member.id] = p.member.name ?? p.member.email;
       memberAvatars[p.member.id] = p.member.imageUrl ?? null;

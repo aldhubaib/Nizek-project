@@ -167,7 +167,45 @@ function safeCardPreview(fn: () => string | null): string | null {
   }
 }
 
-function inboxPreview(body: string): string {
+type PreviewAttachment = {
+  filename?: string | null;
+  name?: string | null;
+  mimeType?: string | null;
+  contentType?: string | null;
+  durationMs?: number | null;
+};
+
+function formatVoicePreviewClock(durationMs: number): string {
+  const totalSec = Math.max(0, Math.round(durationMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function attachmentPreviewLabel(att: PreviewAttachment | undefined): string {
+  if (!att) return "📎 Attachment";
+  const name = (att.filename ?? att.name ?? "").trim();
+  const mime = (att.mimeType ?? att.contentType ?? "").toLowerCase();
+  if (mime.startsWith("audio/") || /\.(m4a|mp3|ogg|webm|wav|aac)$/i.test(name)) {
+    return att.durationMs != null && att.durationMs > 0
+      ? `🎤 Voice message (${formatVoicePreviewClock(att.durationMs)})`
+      : "🎤 Voice message";
+  }
+  if (mime.startsWith("image/") || /\.(png|jpe?g|gif|webp|heic)$/i.test(name)) {
+    return "📷 Photo";
+  }
+  if (mime.startsWith("video/") || /\.(mp4|mov|m4v|mkv)$/i.test(name)) {
+    return "🎬 Video";
+  }
+  return name ? `📎 ${name}` : "📎 Attachment";
+}
+
+const LAST_MESSAGE_ATTACHMENT_SELECT = {
+  select: { filename: true, mimeType: true, durationMs: true },
+  take: 1,
+} as const;
+
+function inboxPreview(body: string, attachments?: PreviewAttachment[]): string {
   const cardPreview =
     safeCardPreview(() => {
       const activity = decodeNoteActivityPayload(body);
@@ -194,7 +232,7 @@ function inboxPreview(body: string): string {
       return reminder ? deadlineReminderPreview(reminder) : null;
     });
   if (cardPreview) return cardPreview;
-  return toDisplayBody(body) || "📎 Attachment";
+  return toDisplayBody(body) || attachmentPreviewLabel(attachments?.[0]);
 }
 
 function mapDeadlineReminderMessage<T extends { kind: string; body: string; authorId: string; author: { name: string | null; email: string; imageUrl: string | null } }>(
@@ -325,6 +363,7 @@ export type MessageDTO = {
   createdAt: string;
   attachments: MessageAttachment[];
   replyToId?: string | null;
+  replyTo?: ReplyPreview | null;
   task?: MessageTaskRef | null;
   mentions?: string[];
   deadlineReminder?: DeadlineReminderPayload | null;
@@ -481,6 +520,14 @@ async function resolveThreadUnreadCursor(
   return { lastReadAt: lastReadAt.toISOString(), unreadCount };
 }
 
+export type ReplyPreview = {
+  id: string;
+  authorId: string;
+  authorName: string;
+  body: string;
+  attachments: MessageAttachment[];
+};
+
 export type ThreadMessage = {
   id: string;
   authorId: string;
@@ -491,6 +538,7 @@ export type ThreadMessage = {
   updatedAt: string;
   edited: boolean;
   replyToId: string | null;
+  replyTo?: ReplyPreview | null;
   attachments: MessageAttachment[];
   reactions: ReactionSummary[];
   kind: string;
@@ -652,6 +700,46 @@ async function toThreadMessages(
       ) {
         const excerpt = byId.get(m.noteActivity.noteId);
         if (excerpt) m.noteActivity = { ...m.noteActivity, excerpt };
+      }
+    }
+  }
+
+  // Hydrate reply previews for parents outside the current page so every viewer
+  // sees the quoted message even if they haven't scrolled back to the original.
+  const pageIds = new Set(messages.map((m) => m.id));
+  const missingReplyIds = [
+    ...new Set(
+      messages
+        .map((m) => m.replyToId)
+        .filter((id): id is string => Boolean(id && !pageIds.has(id))),
+    ),
+  ];
+  if (missingReplyIds.length > 0) {
+    const parents = await prisma.message.findMany({
+      where: { id: { in: missingReplyIds }, deletedAt: null },
+      select: {
+        id: true,
+        kind: true,
+        body: true,
+        authorId: true,
+        author: { select: { name: true, email: true, imageUrl: true } },
+        attachments: { select: ATTACHMENT_SELECT },
+      },
+    });
+    const parentById = new Map<string, ReplyPreview>();
+    for (const p of parents) {
+      const mapped = mapDeadlineReminderMessage(p, { isClientRoom });
+      parentById.set(p.id, {
+        id: p.id,
+        authorId: mapped.authorId,
+        authorName: mapped.authorName,
+        body: mapped.body,
+        attachments: p.attachments.map(toMessageAttachment),
+      });
+    }
+    for (const m of messages) {
+      if (m.replyToId && !pageIds.has(m.replyToId)) {
+        m.replyTo = parentById.get(m.replyToId) ?? null;
       }
     }
   }
@@ -959,6 +1047,7 @@ export async function listImportantMessages(target?: {
           taskId: true,
           authorId: true,
           author: { select: { name: true, email: true } },
+          attachments: LAST_MESSAGE_ATTACHMENT_SELECT,
           project: { select: { name: true } },
           conversation: {
             select: {
@@ -997,7 +1086,7 @@ export async function listImportantMessages(target?: {
       id: m.id,
       // Cards (reminders, comments, proof requests…) read as their summary,
       // not the payload they're stored as.
-      body: inboxPreview(m.body),
+      body: inboxPreview(m.body, m.attachments),
       createdAt: m.createdAt.toISOString(),
       authorName: m.author.name ?? m.author.email ?? "Someone",
       threadId,
@@ -1473,7 +1562,7 @@ export async function sendMessage(
               ? noteActivityPreview(noteActivityPayload)
               : proofBypassPayload
                 ? proofBypassPreview(proofBypassPayload)
-                : display) || (attachments.length > 0 ? `📎 ${attachments[0].name}` : "");
+                : display) || (attachments.length > 0 ? attachmentPreviewLabel(attachments[0]) : "");
       const preview =
         previewText.length > 80 ? previewText.slice(0, 80) + "…" : previewText;
 
@@ -1513,6 +1602,43 @@ export async function sendMessage(
         });
       }
 
+      let replyAuthorId: string | null = announcementReplyAuthorId;
+      let replyPreview: ReplyPreview | null = null;
+      if (input.replyToId) {
+        const parent = await tx.message.findFirst({
+          where: {
+            id: input.replyToId,
+            deletedAt: null,
+            ...(conversationId
+              ? { conversationId }
+              : {
+                  projectId,
+                  conversationId: null,
+                  ...(taskId ? { taskId } : { taskId: null }),
+                }),
+          },
+          select: {
+            id: true,
+            authorId: true,
+            body: true,
+            author: { select: { name: true, email: true } },
+            attachments: { select: ATTACHMENT_SELECT },
+          },
+        });
+        if (parent) {
+          if (!replyAuthorId && parent.authorId !== user.id) {
+            replyAuthorId = parent.authorId;
+          }
+          replyPreview = {
+            id: parent.id,
+            authorId: parent.authorId,
+            authorName: parent.author.name ?? parent.author.email ?? "Someone",
+            body: toDisplayBody(parent.body),
+            attachments: parent.attachments.map(toMessageAttachment),
+          };
+        }
+      }
+
       const dto: MessageDTO = {
         id: message.id,
         clientMessageId: message.clientMessageId,
@@ -1527,6 +1653,7 @@ export async function sendMessage(
         createdAt: message.createdAt.toISOString(),
         attachments,
         replyToId: input.replyToId ?? null,
+        replyTo: replyPreview,
         task:
           taskId && projectId
             ? { id: taskId, projectId, number: taskNumber, title: taskTitle }
@@ -1547,25 +1674,6 @@ export async function sendMessage(
       let recipients: string[];
       /** Body @mentions plus the person a reply answers. Mentions level keys on this. */
       let namedIds: string[] = mentionedIds;
-      let replyAuthorId: string | null = announcementReplyAuthorId;
-      if (input.replyToId && !replyAuthorId) {
-        const parent = await tx.message.findFirst({
-          where: {
-            id: input.replyToId,
-            deletedAt: null,
-            authorId: { not: user.id },
-            ...(conversationId
-              ? { conversationId }
-              : {
-                  projectId,
-                  conversationId: null,
-                  ...(taskId ? { taskId } : { taskId: null }),
-                }),
-          },
-          select: { authorId: true },
-        });
-        replyAuthorId = parent?.authorId ?? null;
-      }
       if (conversationId) {
         url = `/dashboard/messages/conv-${conversationId}`;
         threadId = `conv-${conversationId}`;
@@ -2128,6 +2236,7 @@ async function reactionInboxJob(
         kind: true,
         createdAt: true,
         author: { select: { id: true, name: true, email: true } },
+        attachments: LAST_MESSAGE_ATTACHMENT_SELECT,
       },
     }),
     tx.messageReaction.findFirst({
@@ -2138,7 +2247,12 @@ async function reactionInboxJob(
         createdAt: true,
         memberId: true,
         member: { select: { name: true, email: true } },
-        message: { select: { body: true } },
+        message: {
+          select: {
+            body: true,
+            attachments: LAST_MESSAGE_ATTACHMENT_SELECT,
+          },
+        },
       },
     }),
   ]);
@@ -2169,7 +2283,12 @@ async function reactionInboxJob(
       actorId: latestReaction.memberId,
       actorName: latestReaction.member.name ?? latestReaction.member.email,
       emoji: latestReaction.emoji,
-      excerpt: reactionExcerpt(inboxPreview(latestReaction.message.body)),
+      excerpt: reactionExcerpt(
+        inboxPreview(
+          latestReaction.message.body,
+          latestReaction.message.attachments,
+        ),
+      ),
       lastAt: latestReaction.createdAt.toISOString(),
       fallback: null,
     };
@@ -2183,7 +2302,7 @@ async function reactionInboxJob(
     excerpt: "",
     lastAt: latestMessage.createdAt.toISOString(),
     fallback: {
-      lastMessage: inboxPreview(latestMessage.body),
+      lastMessage: inboxPreview(latestMessage.body, latestMessage.attachments),
       lastAuthor: inboxLastAuthor(latestMessage, { clientRoom }),
       authorId: latestMessage.author.id,
       lastAt: latestMessage.createdAt.toISOString(),
@@ -2520,7 +2639,10 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
             where: { deletedAt: null, hides: { none: { userId: user.id } } },
             orderBy: { createdAt: "desc" },
             take: 1,
-            include: { author: { select: { id: true, name: true, email: true } } },
+            include: {
+              author: { select: { id: true, name: true, email: true } },
+              attachments: LAST_MESSAGE_ATTACHMENT_SELECT,
+            },
           },
         },
       });
@@ -2548,7 +2670,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
           logoUrl: c.project?.logoUrl ?? null,
           peerImageUrl: null,
           peerMemberIds: [],
-          lastMessage: last ? inboxPreview(last.body) : "",
+          lastMessage: last ? inboxPreview(last.body, last.attachments) : "",
           lastAuthor: last ? inboxLastAuthor(last, { clientRoom: true }) : "",
           lastAt: last ? last.createdAt.toISOString() : "",
           unread: unreadMap.get(`conv-${c.id}`) ?? 0,
@@ -2575,7 +2697,10 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
           where: { conversationId: null, deletedAt: null, hides: { none: { userId: user.id } } },
           orderBy: { createdAt: "desc" },
           take: 1,
-          include: { author: { select: { id: true, name: true, email: true } } },
+          include: {
+            author: { select: { id: true, name: true, email: true } },
+            attachments: LAST_MESSAGE_ATTACHMENT_SELECT,
+          },
         },
       },
     }),
@@ -2607,7 +2732,10 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
           where: { deletedAt: null, hides: { none: { userId: user.id } } },
           orderBy: { createdAt: "desc" },
           take: 1,
-          include: { author: { select: { id: true, name: true, email: true } } },
+          include: {
+            author: { select: { id: true, name: true, email: true } },
+            attachments: LAST_MESSAGE_ATTACHMENT_SELECT,
+          },
         },
       },
     }),
@@ -2647,7 +2775,10 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
           where: { deletedAt: null, hides: { none: { userId: user.id } } },
           orderBy: { createdAt: "desc" },
           take: 1,
-          include: { author: { select: { id: true, name: true, email: true } } },
+          include: {
+            author: { select: { id: true, name: true, email: true } },
+            attachments: LAST_MESSAGE_ATTACHMENT_SELECT,
+          },
         },
         participants: {
           select: { memberId: true, member: { select: { imageUrl: true } } },
@@ -2670,7 +2801,10 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
           where: { deletedAt: null, hides: { none: { userId: user.id } } },
           orderBy: { createdAt: "desc" },
           take: 1,
-          include: { author: { select: { id: true, name: true, email: true } } },
+          include: {
+            author: { select: { id: true, name: true, email: true } },
+            attachments: LAST_MESSAGE_ATTACHMENT_SELECT,
+          },
         },
         participants: {
           select: {
@@ -2695,7 +2829,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
       logoUrl: p.logoUrl ?? null,
       peerImageUrl: null,
       peerMemberIds: [],
-      lastMessage: last ? inboxPreview(last.body) : "",
+      lastMessage: last ? inboxPreview(last.body, last.attachments) : "",
       lastAuthor: last ? (last.author.name ?? last.author.email) : "",
       lastAt: last ? last.createdAt.toISOString() : "",
       unread,
@@ -2730,7 +2864,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
         logoUrl: c.project!.logoUrl ?? null,
         peerImageUrl: null,
         peerMemberIds: [],
-        lastMessage: last ? inboxPreview(last.body) : "",
+        lastMessage: last ? inboxPreview(last.body, last.attachments) : "",
         lastAuthor: last
           ? inboxLastAuthor(last, { clientRoom: true })
           : "",
@@ -2760,7 +2894,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
         : bypassPayload
           ? proofBypassPreview(bypassPayload)
           : last
-            ? inboxPreview(last.body)
+            ? inboxPreview(last.body, last.attachments)
             : "";
     const peer = c.participants.find((p) => p.memberId !== user.id);
     const projectName = note?.project.name ?? task?.project.name ?? bypassPayload?.projectName;
@@ -2806,7 +2940,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
       peerMemberIds: c.participants
         .map((p) => p.memberId)
         .filter((id) => id !== user.id),
-      lastMessage: last ? inboxPreview(last.body) : "",
+      lastMessage: last ? inboxPreview(last.body, last.attachments) : "",
       lastAuthor: last ? (last.author.name ?? last.author.email) : "",
       lastAt: last ? last.createdAt.toISOString() : "",
       unread: unreadMap.get(`conv-${c.id}`) ?? 0,
@@ -2916,6 +3050,7 @@ async function buildAnnouncementsThread(
         body: true,
         createdAt: true,
         author: { select: { name: true, email: true } },
+        attachments: LAST_MESSAGE_ATTACHMENT_SELECT,
       },
     }),
   ]);
@@ -2930,7 +3065,7 @@ async function buildAnnouncementsThread(
     logoUrl: null,
     peerImageUrl: null,
     peerMemberIds: [],
-    lastMessage: last ? inboxPreview(last.body) : "No announcements yet",
+    lastMessage: last ? inboxPreview(last.body, last.attachments) : "No announcements yet",
     lastAuthor: last ? (last.author.name ?? last.author.email) : "",
     lastAt: last ? last.createdAt.toISOString() : "",
     unread: unreadMap.get(ANNOUNCEMENTS_THREAD_ID) ?? 0,

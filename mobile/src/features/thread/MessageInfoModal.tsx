@@ -3,7 +3,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-nati
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GlassView } from "expo-glass-effect";
 import { Ionicons } from "@expo/vector-icons";
-import type { Message } from "@/lib/types";
+import type { Message, ReplyPreview } from "@/lib/types";
 import { formatDayChip, formatReceiptTime } from "@/lib/format";
 import {
   messageReceiptBreakdown,
@@ -21,7 +21,7 @@ const NOOP = () => {};
 
 type Props = {
   message: Message | null;
-  replyTo: Message | null;
+  replyTo: Message | ReplyPreview | null;
   memberId: string;
   peerMemberIds: string[];
   memberNames: Record<string, string>;
@@ -178,7 +178,8 @@ function ReceiptCard({
   memberNames: Record<string, string>;
   memberAvatars: Record<string, string | null>;
 }) {
-  if (entries.length === 0) {
+  const knownEntries = entries.filter((entry) => Boolean(memberNames[entry.memberId]?.trim()));
+  if (knownEntries.length === 0) {
     return (
       <View style={styles.card}>
         <View style={styles.emptyRow}>
@@ -190,8 +191,8 @@ function ReceiptCard({
 
   return (
     <View style={styles.card}>
-      {entries.map((entry, idx) => {
-        const name = memberNames[entry.memberId]?.trim() || "Someone";
+      {knownEntries.map((entry, idx) => {
+        const name = memberNames[entry.memberId]!.trim();
         const avatarUrl = memberAvatars[entry.memberId] ?? null;
         return (
           <View key={entry.memberId}>

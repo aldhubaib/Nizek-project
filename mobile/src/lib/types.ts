@@ -256,6 +256,14 @@ export type LinkPreview = {
   unavailable?: boolean;
 };
 
+export type ReplyPreview = {
+  id: string;
+  authorId: string;
+  authorName: string;
+  body: string;
+  attachments: Attachment[];
+};
+
 export type Message = CardPayloads & {
   id: string;
   clientMessageId?: string | null;
@@ -267,6 +275,7 @@ export type Message = CardPayloads & {
   updatedAt?: string;
   edited?: boolean;
   replyToId: string | null;
+  replyTo?: ReplyPreview | null;
   attachments: Attachment[];
   reactions: ReactionSummary[];
   kind: string;
@@ -312,6 +321,7 @@ export type SentMessage = {
   createdAt: string;
   attachments: Attachment[];
   replyToId?: string | null;
+  replyTo?: ReplyPreview | null;
   task?: TaskRef | null;
   mentions?: string[];
 };

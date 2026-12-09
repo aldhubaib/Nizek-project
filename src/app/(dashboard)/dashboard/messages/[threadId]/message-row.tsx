@@ -21,7 +21,7 @@ import { receiptFor, type PeerReads } from "@/lib/read-receipts";
 import { shouldCommitSwipeReply } from "@/lib/swipe-reply";
 import { firstUrl } from "@/lib/link-preview";
 import { formatUnreadSeparator } from "@/lib/chat-unread";
-import type { MessageAttachment, ReactionSummary } from "@/actions/messages";
+import type { MessageAttachment, ReactionSummary, ReplyPreview } from "@/actions/messages";
 import {
   AttachmentBubble,
   isVoiceAttachment,
@@ -288,7 +288,7 @@ export const MessageRow = memo(function MessageRow({
   showAuthor: boolean;
   notFirst: boolean;
   dimmed: boolean;
-  replied: ChatMessage | null | undefined;
+  replied: ChatMessage | ReplyPreview | null | undefined;
   showTaskCard: boolean;
   currentMemberId: string;
   /** Other members' last-read times (conversations only). */

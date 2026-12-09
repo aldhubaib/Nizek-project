@@ -1888,7 +1888,7 @@ export function ThreadChat({
                   showAuthor={!mine && newGroup}
                   notFirst={i > 0}
                   dimmed={false}
-                  replied={m.replyToId ? byId.get(m.replyToId) : null}
+                  replied={m.replyToId ? (byId.get(m.replyToId) ?? m.replyTo ?? null) : null}
                   showTaskCard={!target.taskId}
                   currentMemberId={currentMemberId}
                   peerReads={peerReads}

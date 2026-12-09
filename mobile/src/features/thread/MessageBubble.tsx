@@ -1,7 +1,7 @@
 import { memo, useRef, useState, type ElementRef, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import type { Message } from "@/lib/types";
+import type { Message, ReplyPreview } from "@/lib/types";
 import type { ReceiptState } from "@/lib/read-receipts";
 import { formatBubbleTime } from "@/lib/format";
 import { splitMentions } from "@/lib/mentions";
@@ -40,7 +40,7 @@ export type BubbleProps = MediaHandlers & {
   tail: boolean;
   /** Group incoming rows keep an avatar column so every bubble in the run lines up. */
   gutter?: boolean;
-  replyTo: Message | null;
+  replyTo: Message | ReplyPreview | null;
   receipt: ReceiptState | "pending" | "failed" | null;
   memberId: string;
   /**
@@ -99,6 +99,8 @@ export const MessageBubble = memo(function MessageBubble({
   const matchHidden =
     active && !!clippedRaw && find.length >= 2 && !clippedRaw.toLowerCase().includes(find.toLowerCase());
   const clipped = matchHidden ? null : clippedRaw;
+  const rtlText = hasText && hasRtlChars(clipped ?? m.body);
+  const metaInline = hasText && !rtlText && !clipped && !link;
   const hold = () => {
     const node = rowRef.current;
     const finish = (frame: WindowFrame) =>
@@ -232,10 +234,14 @@ export const MessageBubble = memo(function MessageBubble({
               ),
             )}
             {clipped ? "…" : null}
-            {/* Real glyphs matching bubble fill so Android honors the span (alpha=0 is ignored on nested Text). */}
-            <Text style={[styles.metaHold, { color: outgoing ? colors.bubbleOut : colors.bubbleIn }]}>
-              {metaHold(m, outgoing, receipt)}
-            </Text>
+            {/* Real glyphs matching bubble fill so Android honors the span (alpha=0 is ignored on nested Text).
+                Skip for RTL text: BiDi puts trailing text on the left while the clock
+                sits on the right, so RTL bubbles place the clock in flow below instead. */}
+            {metaInline ? (
+              <Text style={[styles.metaHold, { color: outgoing ? colors.bubbleOut : colors.bubbleIn }]}>
+                {metaHold(m, outgoing, receipt)}
+              </Text>
+            ) : null}
           </Text>
         ) : null}
         {clipped ? (
@@ -243,17 +249,31 @@ export const MessageBubble = memo(function MessageBubble({
             <Text style={styles.readMore}>Read more</Text>
           </Pressable>
         ) : null}
+
+        {hasText && !metaInline ? (
+          <View pointerEvents="none" style={styles.metaFlow}>
+            {m.important ? <Ionicons name="star" size={11} color={colors.bubbleMeta} /> : null}
+            {m.edited ? <Text style={styles.metaText}>edited</Text> : null}
+            {uploadProgress !== null ? (
+              <Text style={styles.metaText}>{`${Math.round(uploadProgress * 100)}%`}</Text>
+            ) : null}
+            <Text style={styles.metaText}>{formatBubbleTime(m.createdAt)}</Text>
+            {outgoing && receipt ? <Ticks state={receipt} size={15} /> : null}
+          </View>
+        ) : null}
         </View>
 
-        <View pointerEvents="none" style={[styles.meta, imageOnly && styles.metaOverlay]}>
-          {m.important ? <Ionicons name="star" size={11} color={colors.bubbleMeta} /> : null}
-          {m.edited ? <Text style={styles.metaText}>edited</Text> : null}
-          {uploadProgress !== null ? (
-            <Text style={styles.metaText}>{`${Math.round(uploadProgress * 100)}%`}</Text>
-          ) : null}
-          <Text style={styles.metaText}>{formatBubbleTime(m.createdAt)}</Text>
-          {outgoing && receipt ? <Ticks state={receipt} size={15} /> : null}
-        </View>
+        {!hasText || metaInline ? (
+          <View pointerEvents="none" style={[styles.meta, imageOnly && styles.metaOverlay]}>
+            {m.important ? <Ionicons name="star" size={11} color={colors.bubbleMeta} /> : null}
+            {m.edited ? <Text style={styles.metaText}>edited</Text> : null}
+            {uploadProgress !== null ? (
+              <Text style={styles.metaText}>{`${Math.round(uploadProgress * 100)}%`}</Text>
+            ) : null}
+            <Text style={styles.metaText}>{formatBubbleTime(m.createdAt)}</Text>
+            {outgoing && receipt ? <Ticks state={receipt} size={15} /> : null}
+          </View>
+        ) : null}
       </Pressable>
       </View>
 
@@ -320,8 +340,8 @@ function Tail({ outgoing }: { outgoing: boolean }) {
   return <View style={[styles.tail, outgoing ? styles.tailPointOut : styles.tailPointIn]} />;
 }
 
-export function previewOf(m: Message): string {
-  const card = cardPreview(m);
+export function previewOf(m: Message | ReplyPreview): string {
+  const card = "kind" in m ? cardPreview(m) : null;
   if (card) return card;
   if (m.body.trim()) return m.body;
   const a = m.attachments[0];
@@ -330,6 +350,11 @@ export function previewOf(m: Message): string {
   if (isVideoAttachment(a)) return "🎬 Video";
   if (isVoiceAttachment(a)) return a.durationMs ? `🎤 Voice message · ${formatVoiceClock(a.durationMs)}` : "🎤 Voice message";
   return `📎 ${a.name}`;
+}
+
+const RTL_RE = /[\u0591-\u07FF\uFB1D-\uFDFD\uFE70-\uFEFC]/;
+function hasRtlChars(text: string): boolean {
+  return RTL_RE.test(text);
 }
 
 /**
@@ -410,6 +435,13 @@ const styles = StyleSheet.create({
   mention: { color: colors.mention, fontWeight: "500" },
   link: { color: colors.link, textDecorationLine: "underline" },
   metaHold: { fontSize: 11 },
+  metaFlow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: 3,
+    marginTop: -2,
+  },
   taskChip: {
     flexDirection: "row",
     alignItems: "center",

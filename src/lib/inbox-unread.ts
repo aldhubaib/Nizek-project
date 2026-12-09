@@ -181,21 +181,17 @@ export async function sumInboxMessageUnreads(userId: string): Promise<number> {
 }
 
 /**
- * App-icon / Chats-tab badge: unread chats excluding note-comment threads and
- * respecting per-thread notification preferences (muted threads never count;
- * mentions-only threads only count when mentioned or manually marked unread).
- * Matches the mobile `unreadChatCount` definition.
+ * App-icon badge: chats with real unread messages (excluding note-comment
+ * threads and manual "mark unread" reminders), respecting per-thread
+ * notification preferences (muted threads never count; mentions-only threads
+ * only count when mentioned). Matches mobile's `unreadAppBadgeCount`.
  */
 export async function countUnreadInboxChats(userId: string): Promise<number> {
-  const [messageUnreads, noteRows, markedRows, mentionUnreadIds, prefRows] = await Promise.all([
+  const [messageUnreads, noteRows, mentionUnreadIds, prefRows] = await Promise.all([
     countInboxMessageUnreads(userId),
     prisma.conversation.findMany({
       where: { noteCommentThread: { isNot: null } },
       select: { id: true },
-    }),
-    prisma.chatReadCursor.findMany({
-      where: { userId, markedUnread: true },
-      select: { threadId: true },
     }),
     mentionUnreadThreadIds(userId),
     prisma.threadNotificationPref.findMany({
@@ -208,7 +204,6 @@ export async function countUnreadInboxChats(userId: string): Promise<number> {
   return unreadChatCountFromMaps({
     messageUnreads,
     noteCommentThreadIds: noteRows.map((r) => r.id),
-    markedUnreadThreadIds: markedRows.map((r) => r.threadId),
     mentionUnreadThreadIds: mentionUnreadIds,
     threadLevels,
   });
