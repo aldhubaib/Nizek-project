@@ -19,6 +19,7 @@ import { Image } from "expo-image";
 import { VideoView, useVideoPlayer } from "expo-video";
 import { GlassView } from "expo-glass-effect";
 import * as Haptics from "expo-haptics";
+import * as ScreenOrientation from "expo-screen-orientation";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { format, isSameYear, isToday, isYesterday } from "date-fns";
@@ -46,9 +47,18 @@ export function MediaViewer({
   memberId: string;
   onClose: () => void;
 }) {
+  const isOpen = Boolean(open);
+  useEffect(() => {
+    if (!isOpen) return;
+    void ScreenOrientation.unlockAsync().catch(() => {});
+    return () => {
+      void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+    };
+  }, [isOpen]);
+
   return (
     <Modal
-      visible={Boolean(open)}
+      visible={isOpen}
       transparent
       animationType="fade"
       statusBarTranslucent
