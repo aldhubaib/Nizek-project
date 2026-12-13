@@ -31,6 +31,10 @@ jobs:
     name: Resolve iOS version
     needs: [get_ios_build]
     environment: production
+    env:
+      EXISTING_BUILD_ID: ${{ needs.get_ios_build.outputs.build_id }}
+      EXISTING_APP_VERSION: ${{ needs.get_ios_build.outputs.app_version }}
+      EXISTING_APP_BUILD_VERSION: ${{ needs.get_ios_build.outputs.app_build_version }}
     outputs:
       needs_build: ${{ steps.resolve.outputs.needs_build }}
       version: ${{ steps.resolve.outputs.version }}
@@ -38,10 +42,6 @@ jobs:
       - uses: eas/checkout
       - id: resolve
         name: Check ASC & compute next open iOS version
-        env:
-          EXISTING_BUILD_ID: ${{ needs.get_ios_build.outputs.build_id }}
-          EXISTING_APP_VERSION: ${{ needs.get_ios_build.outputs.app_version }}
-          EXISTING_APP_BUILD_VERSION: ${{ needs.get_ios_build.outputs.app_build_version }}
         run: |
           RESULT=$(node scripts/resolve-ios-version.mjs)
           NEEDS_BUILD=$(node -e 'console.log(JSON.parse(process.argv[1]).needs_build)' "$RESULT")

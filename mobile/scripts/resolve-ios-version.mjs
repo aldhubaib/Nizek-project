@@ -27,9 +27,14 @@ const KEY_ID = process.env.ASC_KEY_ID?.trim();
 const ISSUER_ID = process.env.ASC_ISSUER_ID?.trim();
 const PRIVATE_KEY_B64 = process.env.ASC_PRIVATE_KEY_B64?.trim();
 
-const EXISTING_BUILD_ID = process.env.EXISTING_BUILD_ID?.trim() || "";
-const EXISTING_APP_VERSION = process.env.EXISTING_APP_VERSION?.trim() || "";
-const EXISTING_APP_BUILD_VERSION = process.env.EXISTING_APP_BUILD_VERSION?.trim() || "";
+function cleanEnv(val) {
+  const s = val?.trim() || "";
+  return s.includes("${{") ? "" : s;
+}
+
+const EXISTING_BUILD_ID = cleanEnv(process.env.EXISTING_BUILD_ID);
+const EXISTING_APP_VERSION = cleanEnv(process.env.EXISTING_APP_VERSION);
+const EXISTING_APP_BUILD_VERSION = cleanEnv(process.env.EXISTING_APP_BUILD_VERSION);
 
 const BASE_URL = "https://api.appstoreconnect.apple.com/v1";
 
