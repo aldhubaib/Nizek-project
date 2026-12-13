@@ -27,6 +27,27 @@ jobs:
     params:
       fingerprint_hash: ${{ needs.fingerprint.outputs.ios_fingerprint_hash }}
       profile: production
+  resolve_ios_version:
+    name: Resolve iOS version
+    needs: [get_ios_build]
+    environment: production
+    outputs:
+      needs_build: ${{ steps.resolve.outputs.needs_build }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: eas/checkout
+      - id: resolve
+        name: Check ASC & compute next open iOS version
+        env:
+          EXISTING_BUILD_ID: ${{ needs.get_ios_build.outputs.build_id }}
+          EXISTING_APP_VERSION: ${{ needs.get_ios_build.outputs.app_version }}
+          EXISTING_APP_BUILD_VERSION: ${{ needs.get_ios_build.outputs.app_build_version }}
+        run: |
+          RESULT=$(node scripts/resolve-ios-version.mjs)
+          NEEDS_BUILD=$(node -e 'console.log(JSON.parse(process.argv[1]).needs_build)' "$RESULT")
+          VERSION=$(node -e 'console.log(JSON.parse(process.argv[1]).version)' "$RESULT")
+          set-output needs_build "$NEEDS_BUILD"
+          set-output version "$VERSION"
   build_android:
     name: Build Android
     needs: [get_android_build]
@@ -37,9 +58,11 @@ jobs:
       profile: production
   build_ios:
     name: Build iOS
-    needs: [get_ios_build]
-    if: ${{ !needs.get_ios_build.outputs.build_id }}
+    needs: [resolve_ios_version]
+    if: ${{ needs.resolve_ios_version.outputs.needs_build == 'true' }}
     type: build
+    env:
+      EXPO_APP_VERSION: ${{ needs.resolve_ios_version.outputs.version }}
     params:
       platform: ios
       profile: production
@@ -59,8 +82,10 @@ jobs:
       build_id: ${{ needs.build_ios.outputs.build_id }}
   submit_ios_review:
     name: Submit iOS for App Review
-    needs: [submit_ios_build]
+    needs: [build_ios, submit_ios_build]
     environment: production
+    env:
+      ASC_VERSION: ${{ needs.build_ios.outputs.app_version }}
     steps:
       - uses: eas/checkout
       - name: Attach build & submit for Apple App Review
@@ -79,8 +104,8 @@ jobs:
       platform: android
   publish_ios_update:
     name: Publish iOS update
-    needs: [get_ios_build]
-    if: ${{ needs.get_ios_build.outputs.build_id }}
+    needs: [resolve_ios_version]
+    if: ${{ needs.resolve_ios_version.outputs.needs_build != 'true' }}
     type: update
     environment: production
     env:

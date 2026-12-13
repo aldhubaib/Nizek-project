@@ -71,12 +71,14 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   }
 
   const appName = isStaging ? "Nizek Staging" : (config.name ?? "Nizek");
+  const appVersion = process.env.EXPO_APP_VERSION?.trim() || config.version;
   const iosBundleId = isStaging ? "com.nizek.chat.staging" : (config.ios?.bundleIdentifier ?? "com.nizek.chat");
   const androidPackage = isStaging ? "com.nizek.chat.staging" : (config.android?.package ?? "com.nizek.chat");
 
   return {
     ...config,
     name: appName,
+    version: appVersion,
     slug: config.slug ?? "nizek-mobile",
     scheme: isStaging ? "nizek-staging" : (config.scheme ?? "nizek"),
     ios: {
