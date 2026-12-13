@@ -104,6 +104,7 @@ import {
   getThreadNotificationLevel,
   setThreadNotificationLevel,
 } from "@/actions/notification-preferences";
+import { useNotificationStore } from "@/store/notifications";
 import { usePresence, useTyping } from "@/components/realtime/hooks";
 import {
   Lightbox,
@@ -392,23 +393,37 @@ export function ThreadChat({
   // Notification level for this thread: server-stored, all devices. "none"
   // produces no notification row, push, chime or email — the thread itself
   // still updates live. Until the server answers, show the thread's default.
-  const [notifLevel, setNotifLevel] = useState<ThreadNotificationLevel>(() =>
-    defaultThreadLevel(threadKey),
+  const storeNotifLevel = useNotificationStore((s) =>
+    threadKey ? s.threadLevels[threadKey] : undefined,
   );
+  const setStoreThreadLevel = useNotificationStore((s) => s.setThreadLevel);
+  const [notifLevel, setNotifLevel] = useState<ThreadNotificationLevel>(
+    () => storeNotifLevel ?? defaultThreadLevel(threadKey),
+  );
+  useEffect(() => {
+    if (storeNotifLevel) setNotifLevel(storeNotifLevel);
+  }, [storeNotifLevel]);
   useEffect(() => {
     if (!threadKey) return;
     getThreadNotificationLevel(threadKey)
-      .then((s) => setNotifLevel(s.level))
+      .then((s) => {
+        setNotifLevel(s.level);
+        setStoreThreadLevel(threadKey, s.level);
+      })
       .catch(() => {});
-  }, [threadKey]);
+  }, [threadKey, setStoreThreadLevel]);
   const chooseNotifLevel = useCallback(
     (level: ThreadNotificationLevel) => {
       if (!threadKey) return;
       const previous = notifLevel;
       setNotifLevel(level);
-      void setThreadNotificationLevel(threadKey, level).catch(() => setNotifLevel(previous));
+      setStoreThreadLevel(threadKey, level);
+      void setThreadNotificationLevel(threadKey, level).catch(() => {
+        setNotifLevel(previous);
+        setStoreThreadLevel(threadKey, previous);
+      });
     },
-    [threadKey, notifLevel],
+    [threadKey, notifLevel, setStoreThreadLevel],
   );
   const muted = notifLevel === "none";
   const scrollerRef = useRef<HTMLDivElement>(null);

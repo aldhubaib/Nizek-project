@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { createMeetingNote, deleteMeetingNote, getMeetingNote, getMeetingNotes, toggleDeadlineComplete, updateMeetingNote } from "@/actions/meeting-note";
+import { createMeetingNote, deleteMeetingNote, getMeetingNote, getMeetingNotes, publishMeetingNote, toggleDeadlineComplete, updateMeetingNote } from "@/actions/meeting-note";
 import { saveNoteBody } from "@/actions/note-body";
 import { splitChildId } from "@/next-ui/panes/pane-kinds";
 
@@ -73,11 +73,23 @@ export function useCreateNote(projectId: string) {
 export function useUpdateNote(projectId: string) {
   const refresh = useNotesRefresh(projectId);
   return useMutation({
-    mutationFn: async ({ noteId, content, ...changes }: NoteChanges & { noteId: string }) => {
-      const rest = Object.keys(changes).length > 0 ? await updateMeetingNote({ noteId, ...changes }) : null;
-      return content !== undefined ? saveNoteBody({ noteId, content }) : rest;
+    mutationFn: async ({ noteId, content, publish, ...changes }: NoteChanges & { noteId: string }) => {
+      const hasChanges = Object.keys(changes).length > 0;
+      if (content !== undefined) {
+        if (hasChanges) await updateMeetingNote({ noteId, ...changes, publish: false });
+        return saveNoteBody({ noteId, content, publish });
+      }
+      return hasChanges || publish !== undefined ? updateMeetingNote({ noteId, ...changes, publish }) : null;
     },
     onSettled: (_r, _e, input) => refresh(input.noteId),
+  });
+}
+
+export function usePublishNote(projectId: string) {
+  const refresh = useNotesRefresh(projectId);
+  return useMutation({
+    mutationFn: (noteId: string) => publishMeetingNote(noteId),
+    onSettled: (_r, _e, noteId) => refresh(noteId),
   });
 }
 

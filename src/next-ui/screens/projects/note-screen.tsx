@@ -2,11 +2,11 @@
 
 import * as React from "react";
 import { format } from "date-fns";
-import { CheckCircle2, Circle, Pencil, StickyNote, Trash2 } from "lucide-react";
+import { CheckCircle2, Circle, Pencil, Send, StickyNote, Trash2 } from "lucide-react";
 
 import { taskCode } from "@/lib/task-label";
 import { Chip, DetailSection, Fact, HeaderCardSkeleton, RecordRow } from "@/next-ui/blocks";
-import { useNote, useToggleNoteDone } from "@/next-ui/data/notes";
+import { useNote, usePublishNote, useToggleNoteDone } from "@/next-ui/data/notes";
 import { useProject } from "@/next-ui/data/projects";
 import { SafeHtml } from "@/next-ui/lib/safe-html";
 import { useViewer } from "@/next-ui/lib/viewer";
@@ -41,6 +41,7 @@ export function NoteScreen({ id }: { id: string }) {
   const project = useProject(projectId);
   const rights = React.useMemo(() => viewerRights(project.data ?? { members: [], contracts: [] }, viewer?.id, viewer?.systemRole), [project.data, viewer?.id, viewer?.systemRole]);
   const toggleDone = useToggleNoteDone(projectId);
+  const publishNote = usePublishNote(projectId);
   const [dialog, setDialog] = React.useState<null | "edit" | "delete">(null);
   const [notice, setNotice] = React.useState<string | null>(null);
 
@@ -80,9 +81,19 @@ export function NoteScreen({ id }: { id: string }) {
     ...(n.taskLinks ?? []).map((l) => l.task).filter((t) => t && t.id !== n.task?.id),
   ];
   const done = Boolean(n.completedAt);
+  const isDraft = !n.publishedAt && n.noteType !== "SPRINT_DOC";
   const editable = rights.canWriteNotes && (WRITABLE_NOTE_TYPES as readonly string[]).includes(n.noteType);
   const actions = (
     <>
+      {editable && isDraft && (
+        <HeaderAction
+          label="Publish"
+          icon={<Send />}
+          onClick={() => publishNote.mutate(n.id, { onError: (err) => setNotice(errorText(err)) })}
+          disabled={publishNote.isPending}
+          data-testid="publish-note-button"
+        />
+      )}
       {editable && n.noteType === "DEADLINE" && (
         <HeaderAction
           label={done ? "Mark as open" : "Mark as done"}
@@ -112,6 +123,7 @@ export function NoteScreen({ id }: { id: string }) {
             </h2>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
               <Chip variant="secondary">{noteTypeLabel(n.noteType)}</Chip>
+              {isDraft && <Chip variant="outline">Draft</Chip>}
               <span>{format(new Date(n.date), "d MMM yyyy")}</span>
               {n.author && (
                 <span className="inline-flex items-center gap-1.5">

@@ -3,13 +3,16 @@
 import { create } from "zustand";
 import type { InboxThread } from "@/actions/messages";
 import type { NotificationDTO } from "@/actions/notifications";
+import type { ThreadNotificationLevel } from "@/lib/notification-prefs";
 import {
   applyRealtimeEvent,
   clearThreadUnreadState,
   hydrateInboxThreadsState,
+  hydrateThreadLevelsState,
   initialNotificationRealtimeState,
   markItemsReadState,
   replaceInboxThreadsState,
+  setThreadLevelState,
   type LastSoundDecision,
   type NotificationItem,
   type NotificationRealtimeState,
@@ -24,6 +27,8 @@ type NotificationStore = NotificationRealtimeState & {
   incrementInbox: () => void;
   setItems: (items: NotificationItem[]) => void;
   setLastSound: (decision: LastSoundDecision) => void;
+  setThreadLevel: (threadKey: string, level: ThreadNotificationLevel) => void;
+  hydrateThreadLevels: (levels: Record<string, ThreadNotificationLevel>) => void;
   applyEvent: (data: unknown, ctx: RealtimeApplyContext) => void;
   clearThreadUnread: (threadId: string) => void;
   hydrateInboxThreads: (
@@ -69,6 +74,10 @@ export const useNotificationStore = create<NotificationStore>((set) => ({
   incrementInbox: () => set((s) => ({ inboxUnread: s.inboxUnread + 1 })),
   setItems: (items) => set({ items: asItems(items) }),
   setLastSound: (decision) => set({ lastSound: decision }),
+  setThreadLevel: (threadKey, level) =>
+    set((s) => setThreadLevelState(s, threadKey, level)),
+  hydrateThreadLevels: (levels) =>
+    set((s) => hydrateThreadLevelsState(s, levels)),
 
   applyEvent: (data, ctx) =>
     set((s) => applyRealtimeEvent(s, data, ctx)),

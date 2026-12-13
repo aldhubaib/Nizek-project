@@ -2,11 +2,18 @@
 // free of browser globals; the caller passes the current context in.
 
 import { NOTIFICATION_NEW } from "@/lib/channels";
+import type { ThreadNotificationLevel } from "@/lib/notification-prefs";
+import { inboxThreadIdFromLinkUrl } from "@/lib/notification-read";
 
 export interface SoundEventPayload {
   type?: string;
   authorId?: string;
-  notification?: { linkUrl?: string | null } | null;
+  threadKey?: string | null;
+  notification?: {
+    type?: string | null;
+    linkUrl?: string | null;
+    tag?: string | null;
+  } | null;
 }
 
 export interface SoundContext {
@@ -17,6 +24,8 @@ export interface SoundContext {
   pathname: string;
   /** Per-device / server-synced preference. Defaults to enabled. */
   soundEnabled?: boolean;
+  /** Per-thread notification levels ("all" | "mentions" | "none"). */
+  threadLevels?: Record<string, ThreadNotificationLevel>;
 }
 
 export type SoundDecisionReason =
@@ -26,6 +35,8 @@ export type SoundDecisionReason =
   | "app-not-focused"
   | "viewing-thread"
   | "self-authored"
+  | "thread-muted"
+  | "mentions-only"
   | "sound-disabled";
 
 export type SoundDecision = {
@@ -33,17 +44,32 @@ export type SoundDecision = {
   reason: SoundDecisionReason;
 };
 
+function threadKeyFromSoundPayload(payload: SoundEventPayload): string | null {
+  if (payload.threadKey) return payload.threadKey;
+  const tag = payload.notification?.tag;
+  if (typeof tag === "string" && tag.startsWith("thread-")) {
+    const key = tag.slice("thread-".length);
+    if (key) return key;
+  }
+  const linkUrl = payload.notification?.linkUrl;
+  const inboxId = inboxThreadIdFromLinkUrl(linkUrl);
+  if (inboxId) return inboxId;
+  if (typeof linkUrl === "string") {
+    const projectMatch = /\/dashboard\/projects\/([\w-]+)/.exec(linkUrl);
+    if (projectMatch) return `project-${projectMatch[1]}`;
+  }
+  return null;
+}
+
 /**
- * WhatsApp behavior:
- * - Chime ONLY for `notification.new` — the per-recipient event that already
- *   honors server-side preferences and thread mutes. `inbox` deltas, read-sync
- *   events, and everything else on the user channel stay silent (fixes the
- *   phantom chime on notification.read and the missing-preference gap on inbox).
- * - No chime when the app isn't focused/visible — the OS push (with the OS
- *   notification sound) covers that case since the service worker only
- *   suppresses banners for focused-visible clients.
+ * WhatsApp / mobile parity behavior:
+ * - Chime ONLY for `notification.new`.
+ * - No chime when the app isn't focused/visible — OS push covers that case.
  * - No chime when the user is already looking at the thread the notification
  *   links to, or when the current user authored it.
+ * - Respects per-thread notification levels:
+ *   - "none" (muted) → never chime
+ *   - "mentions" → only chime when notification.type === "mention"
  */
 export function decideNotificationSound(
   payload: SoundEventPayload | null | undefined,
@@ -69,6 +95,15 @@ export function decideNotificationSound(
   const linkUrl = payload.notification?.linkUrl;
   if (linkUrl && isViewingLink(ctx.pathname, linkUrl)) {
     return { play: false, reason: "viewing-thread" };
+  }
+
+  const threadKey = threadKeyFromSoundPayload(payload);
+  const level = threadKey ? (ctx.threadLevels?.[threadKey] ?? "all") : "all";
+  if (level === "none") {
+    return { play: false, reason: "thread-muted" };
+  }
+  if (level === "mentions" && payload.notification?.type !== "mention") {
+    return { play: false, reason: "mentions-only" };
   }
 
   if (ctx.soundEnabled === false) {

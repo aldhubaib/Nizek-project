@@ -126,11 +126,16 @@ async function createNotifications(
   });
   if (recipients.length === 0) return [];
 
+  const mentionedSet = new Set(input.mentionedIds ?? []);
+
   const { rows, outbox } = await prisma.$transaction(async (tx) => {
     const rows = await tx.notification.createManyAndReturn({
       data: recipients.map((rid) => ({
         recipientId: rid,
-        type: input.type,
+        type:
+          input.type === "message" && mentionedSet.has(rid)
+            ? "mention"
+            : input.type,
         title: input.title,
         body: input.body ?? null,
         linkUrl: input.linkUrl ?? null,
@@ -153,6 +158,7 @@ async function createNotifications(
       data: {
         type: NOTIFICATION_NEW,
         authorId: input.authorId ?? undefined,
+        threadKey: input.threadKey ?? undefined,
         notification: {
           id: n.id,
           type: n.type,
@@ -197,9 +203,18 @@ export async function notifyAndPush(
   pushPayload: Omit<PushPayload, "tag" | "type"> & { type: string },
 ): Promise<CreatedNotification[]> {
   const tag = input.tag ?? undefined;
-  return createNotifications(input, (rows) => [
-    { recipientIds: rows.map((r) => r.recipientId), payload: { ...pushPayload, tag } },
-  ]);
+  return createNotifications(input, (rows) => {
+    const byType = new Map<string, string[]>();
+    for (const r of rows) {
+      const list = byType.get(r.type) ?? [];
+      list.push(r.recipientId);
+      byType.set(r.type, list);
+    }
+    return [...byType.entries()].map(([type, recipientIds]) => ({
+      recipientIds,
+      payload: { ...pushPayload, type, tag },
+    }));
+  });
 }
 
 /** Fresh unread count for a recipient (used to sync read-state across devices). */

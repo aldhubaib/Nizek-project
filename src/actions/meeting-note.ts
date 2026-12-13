@@ -24,7 +24,6 @@ import {
   SPRINT_TASK_REMOVED,
 } from "@/lib/note-activity-payload";
 import { postNoteActivityToClientRoom } from "@/lib/chat-cards";
-import { ALL_MENTION_TOKEN } from "@/lib/mentions";
 import {
   ROADMAP_NEXT_FULL_ERROR,
   ROADMAP_NEXT_MAX,
@@ -90,6 +89,8 @@ export async function createMeetingNote(data: {
   sprintId?: string;
   roadmapStatus?: RoadmapStatus;
   workingDays?: number | string | null;
+  /** When true, saves as a draft (`publishedAt: null`) without posting to chat threads. */
+  draft?: boolean;
 }) {
   const { user, member } = await requireProjectMember(data.projectId);
   if (member.role === "CLIENT") throw new Error("Clients cannot create notes");
@@ -131,6 +132,8 @@ export async function createMeetingNote(data: {
     if (scheduleError) throw new Error(scheduleError);
   }
 
+  const isDraft = Boolean(data.draft) && data.noteType !== "SPRINT_DOC";
+
   const note = await prisma.meetingNote.create({
     data: {
       title: data.title,
@@ -140,6 +143,7 @@ export async function createMeetingNote(data: {
       projectId: data.projectId,
       authorId: user.id,
       roadmapStatus,
+      publishedAt: isDraft ? null : new Date(),
       ...(data.dueDate && { dueDate: new Date(data.dueDate) }),
       ...(workingDays != null && { workingDays }),
       ...(data.taskId && { taskId: data.taskId }),
@@ -167,8 +171,9 @@ export async function createMeetingNote(data: {
 
   revalidatePath(`/dashboard/projects/${data.projectId}`);
   // Sprint documents are announced when the sprint starts or closes, not when
-  // the row is first written — see announceSprintNoteToChat.
-  if (note.noteType !== "SPRINT_DOC") {
+  // the row is first written — see announceSprintNoteToChat. Drafts stay quiet
+  // until explicitly published.
+  if (note.noteType !== "SPRINT_DOC" && !isDraft) {
     const activity = await postNoteActivityToChat({
       projectId: data.projectId,
       noteId: note.id,
@@ -332,6 +337,14 @@ export async function updateMeetingNote(data: {
   workingDays?: number | string | null;
   /** Highlight marks only — don't write a history row. */
   skipHistory?: boolean;
+  /**
+   * Controls chat publishing:
+   * - On a draft (`publishedAt == null`): `true` publishes it (`publishedAt = now`) and posts to chat;
+   *   `false` / omitted saves draft edits quietly without posting to chat.
+   * - On an already-published note: `false` saves edits quietly without posting to chat;
+   *   `true` / omitted posts an update card to chat when content/fields changed.
+   */
+  publish?: boolean;
 }) {
   const note = await prisma.meetingNote.findUnique({
     where: { id: data.noteId },
@@ -475,6 +488,9 @@ export async function updateMeetingNote(data: {
     if (scheduleError) throw new Error(scheduleError);
   }
 
+  const wasDraft = !note.publishedAt;
+  const publishingDraft = wasDraft && data.publish === true;
+
   const [updated] = await prisma.$transaction([
     prisma.meetingNote.update({
       where: { id: data.noteId },
@@ -485,9 +501,10 @@ export async function updateMeetingNote(data: {
         ...(nextDueDate !== undefined && { dueDate: nextDueDate }),
         ...(nextStartedAt !== undefined && { startedAt: nextStartedAt }),
         ...(nextWorkingDays !== undefined && { workingDays: nextWorkingDays }),
+        ...(publishingDraft ? { publishedAt: new Date() } : {}),
       },
     }),
-    ...(historyEntries.length > 0
+    ...(historyEntries.length > 0 && !wasDraft
       ? [prisma.noteHistory.createMany({ data: historyEntries })]
       : []),
   ]);
@@ -498,17 +515,80 @@ export async function updateMeetingNote(data: {
   // at the two moments that matter, when the sprint opens and when it closes.
   // Announcing the edits as well buried those two in a stream of identical
   // cards saying the content changed.
-  if (historyEntries.length > 0 && note.noteType !== "SPRINT_DOC") {
-    await postNoteActivityToChat({
+  if (note.noteType !== "SPRINT_DOC") {
+    if (publishingDraft) {
+      const activity = await postNoteActivityToChat({
+        projectId: note.projectId,
+        noteId: note.id,
+        noteTitle: data.title ?? note.title,
+        noteType: note.noteType,
+        action: "created",
+        excerpt: plainTextExcerpt(data.content ?? note.content),
+      });
+      try {
+        await postNoteActivityToClientRoom({ authorId: user.id, payload: activity });
+      } catch (err) {
+        console.error("[note client chat]", err);
+      }
+    } else if (!wasDraft && data.publish !== false && historyEntries.length > 0) {
+      await postNoteActivityToChat({
+        projectId: note.projectId,
+        noteId: note.id,
+        noteTitle: data.title ?? note.title,
+        noteType: note.noteType,
+        action: "updated",
+        fields: historyEntries.map((e) => e.field),
+        excerpt: plainTextExcerpt(data.content ?? note.content),
+      });
+    }
+  }
+  return updated;
+}
+
+/** Publish a saved draft note: stamps `publishedAt` and announces it to project & client chats. */
+export async function publishMeetingNote(noteId: string) {
+  const note = await prisma.meetingNote.findUnique({
+    where: { id: noteId },
+    select: {
+      id: true,
+      projectId: true,
+      title: true,
+      content: true,
+      noteType: true,
+      publishedAt: true,
+    },
+  });
+  if (!note) throw new Error("Note not found");
+
+  const { user, member } = await requireProjectMember(note.projectId);
+  if (member.role === "CLIENT") throw new Error("Clients cannot publish notes");
+
+  // Idempotent: if already published, return without double-posting.
+  if (note.publishedAt) return note;
+
+  const updated = await prisma.meetingNote.update({
+    where: { id: noteId },
+    data: { publishedAt: new Date() },
+  });
+
+  revalidatePath(`/dashboard/projects/${note.projectId}`);
+
+  if (note.noteType !== "SPRINT_DOC") {
+    const activity = await postNoteActivityToChat({
       projectId: note.projectId,
       noteId: note.id,
-      noteTitle: data.title ?? note.title,
+      noteTitle: note.title,
       noteType: note.noteType,
-      action: "updated",
-      fields: historyEntries.map((e) => e.field),
-      excerpt: plainTextExcerpt(data.content ?? note.content),
+      action: "created",
+      excerpt: plainTextExcerpt(note.content),
     });
+    try {
+      await postNoteActivityToClientRoom({ authorId: user.id, payload: activity });
+    } catch (err) {
+      console.error("[note client chat]", err);
+    }
   }
+
   return updated;
 }
 
@@ -1044,7 +1124,6 @@ async function postNoteActivityToChat(payload: {
   excerpt?: string;
   sprintId?: string;
   scopeTask?: { code: string; title: string };
-  mentionAll?: boolean;
 }): Promise<NoteActivityPayload> {
   const project = await prisma.project.findUnique({
     where: { id: payload.projectId },
@@ -1065,7 +1144,7 @@ async function postNoteActivityToChat(payload: {
   const encoded = encodeNoteActivityBody(activity);
   const sent = await sendMessage({
     projectId: payload.projectId,
-    body: payload.mentionAll ? `${encoded}\n${ALL_MENTION_TOKEN}` : encoded,
+    body: encoded,
     kind: "note_activity",
     _internalKindToken: INTERNAL_MESSAGE_KIND_TOKEN,
   });
@@ -1102,7 +1181,6 @@ export async function announceSprintScopeChangeToChat(options: {
     excerpt: options.reason,
     sprintId: options.sprintId,
     scopeTask: options.task,
-    mentionAll: true,
   });
 
   try {
@@ -1132,7 +1210,6 @@ export async function announceSprintNoteToChat(options: {
     noteType: options.card,
     action: "published",
     sprintId: options.sprintId,
-    mentionAll: true,
   });
 
   // A sprint opening or closing is the client's news too, and their room is a

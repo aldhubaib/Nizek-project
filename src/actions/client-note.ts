@@ -31,7 +31,7 @@ export async function getClientNoteDoc(input: {
   // Scoped to the project they were checked against, so a note id from another
   // project cannot be read by passing this project's id alongside it.
   const note = await prisma.meetingNote.findFirst({
-    where: { id: input.noteId, projectId: input.projectId },
+    where: { id: input.noteId, projectId: input.projectId, publishedAt: { not: null } },
     select: { title: true, content: true },
   });
   if (!note) throw new Error("Note not found");

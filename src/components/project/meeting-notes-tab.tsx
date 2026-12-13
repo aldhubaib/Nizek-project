@@ -11,7 +11,7 @@ import { NoteFullScreenCreate } from "@/components/project/note-full-screen-crea
 import { SprintDocDashboard } from "@/components/project/sprint-doc-dashboard";
 import { ALL_NOTE_TYPES, NOTE_TYPE_CONFIG, NOTES_CREATE_TYPES, type NoteType } from "@/components/project/note-types";
 import { OverflowTabBar } from "@/components/overflow-tab-bar";
-import { updateMeetingNote, deleteMeetingNote, toggleDeadlineComplete, getMeetingNote } from "@/actions/meeting-note";
+import { updateMeetingNote, publishMeetingNote, deleteMeetingNote, toggleDeadlineComplete, getMeetingNote } from "@/actions/meeting-note";
 import { loadSprintDocTasks } from "@/lib/sprint-doc-tasks";
 import { useNoteAutosave } from "@/components/project/use-note-autosave";
 import { documentDateIsoFromPlanningHtml, planningInfoFromHtml, sprintIdFromPlanningHtml, sprintPlanningIsLocked, type SprintPlanningTask, type SprintTaskProof } from "@/lib/sprint-planning-doc";
@@ -115,6 +115,7 @@ export interface MeetingNote {
   startedAt?: Date | string | null;
   workingDays?: number | null;
   completedAt?: Date | string | null;
+  publishedAt?: Date | string | null;
   roadmapStatus?: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -485,9 +486,14 @@ export function MeetingNotesTab({
                 )}
               >
                 <div className="flex items-start justify-between gap-2">
-                  {cfg && (
-                    <StatusBadge config={cfg} icon={Icon} />
-                  )}
+                  <div className="flex flex-wrap items-center gap-xs">
+                    {cfg && (
+                      <StatusBadge config={cfg} icon={Icon} />
+                    )}
+                    {!note.publishedAt && note.noteType !== "SPRINT_DOC" && (
+                      <StatusBadge config={outlineBadge("Draft", "text-orange", "border-orange/30")} />
+                    )}
+                  </div>
                   {isDeadline && canEdit && (
                     <button
                       type="button"
@@ -658,7 +664,9 @@ export function NoteFullScreenDetail({
   const [togglingComplete, setTogglingComplete] = useState(false);
   const [testingMilestone, setTestingMilestone] = useState<number | null>(null);
   const [testMessage, setTestMessage] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [savingMode, setSavingMode] = useState<null | "save" | "publish">(null);
+  const saving = savingMode !== null;
+  const [publishing, setPublishing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
@@ -870,9 +878,24 @@ export function NoteFullScreenDetail({
 
   const showReminderTests =
     Boolean(isSystemAdmin && isDeadlineTestProject && isDeadline);
+  const isDraft = !note.publishedAt && !isSprintDoc;
 
-  async function handleSave() {
-    setSaving(true);
+  async function handlePublish() {
+    setPublishing(true);
+    setWorkingDaysError(null);
+    try {
+      await publishMeetingNote(note.id);
+      await onRefresh();
+    } catch (err) {
+      console.error(err);
+      setWorkingDaysError(err instanceof Error ? err.message : "Could not publish");
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  async function handleSave(publish: boolean) {
+    setSavingMode(publish ? "publish" : "save");
     setWorkingDaysError(null);
     try {
       let days: number | null | undefined;
@@ -881,7 +904,7 @@ export function NoteFullScreenDetail({
           days = parseWorkingDays(workingDays);
         } catch (e) {
           setWorkingDaysError(e instanceof Error ? e.message : "Invalid efforts");
-          setSaving(false);
+          setSavingMode(null);
           return;
         }
       }
@@ -893,6 +916,7 @@ export function NoteFullScreenDetail({
         noteId: note.id,
         title: title.trim(),
         content,
+        publish,
         ...(planningDate ? { date: planningDate } : {}),
         ...(isDeadline && currentRoadmapStatus === "NEXT"
           ? { workingDays: days ?? null }
@@ -907,7 +931,7 @@ export function NoteFullScreenDetail({
       console.error(err);
       setWorkingDaysError(err instanceof Error ? err.message : "Could not save");
     } finally {
-      setSaving(false);
+      setSavingMode(null);
     }
   }
 
@@ -1069,13 +1093,31 @@ export function NoteFullScreenDetail({
   );
 
   const editActions = (
-    <>
-      <Button variant="ghost" size="sm" onClick={cancelEditing}>Cancel</Button>
-      <Button size="sm" onClick={handleSave} disabled={saving || !title.trim()}>
-        {saving ? "Saving..." : "Save"}
+    <div className="flex items-center gap-s">
+      <Button variant="ghost" size="sm" onClick={cancelEditing} disabled={saving}>Cancel</Button>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => handleSave(false)}
+        disabled={saving || !title.trim()}
+      >
+        {savingMode === "save" ? "Saving..." : isDraft ? "Save draft" : "Save"}
       </Button>
-    </>
+      <Button
+        size="sm"
+        onClick={() => handleSave(true)}
+        disabled={saving || !title.trim()}
+      >
+        {savingMode === "publish" ? "Publishing..." : isDraft ? "Publish" : "Save & publish"}
+      </Button>
+    </div>
   );
+
+  const publishAction = isDraft && canEdit ? (
+    <Button size="sm" onClick={handlePublish} disabled={publishing}>
+      {publishing ? "Publishing..." : "Publish"}
+    </Button>
+  ) : null;
 
   const body = (
       <PageBody className="max-w-4xl mx-auto w-full py-6 sm:py-10">
@@ -1083,6 +1125,9 @@ export function NoteFullScreenDetail({
             <div className="flex flex-wrap items-center gap-3 mb-2">
               {config && !isSprintDoc && (
                 <StatusBadge config={config} icon={Icon} />
+              )}
+              {isDraft && (
+                <StatusBadge config={outlineBadge("Draft", "text-orange", "border-orange/30")} />
               )}
               {deadlineStatus && (
                 <StatusBadge config={deadlineStatus} />
@@ -1446,17 +1491,20 @@ export function NoteFullScreenDetail({
           isEditing && !liveEdit ? (
             <div className="flex shrink-0 items-center gap-1">{editActions}</div>
           ) : (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                aria-label="Note actions"
-                className="grid size-9 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              >
-                <MoreVertical className="h-4 w-4" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-48">
-                {overflowItems}
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <div className="flex shrink-0 items-center gap-s">
+              {publishAction}
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  aria-label="Note actions"
+                  className="grid size-9 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <MoreVertical className="h-4 w-4" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-48">
+                  {overflowItems}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           )
         }
       >
@@ -1473,7 +1521,11 @@ export function NoteFullScreenDetail({
           {overflowItems}
         </PageOverflowItems>
       )}
-      {isEditing && !liveEdit && <PageHeaderActions>{editActions}</PageHeaderActions>}
+      {isEditing && !liveEdit ? (
+        <PageHeaderActions>{editActions}</PageHeaderActions>
+      ) : publishAction ? (
+        <PageHeaderActions>{publishAction}</PageHeaderActions>
+      ) : null}
       {body}
       {dialogs}
     </div>

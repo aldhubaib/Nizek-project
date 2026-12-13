@@ -7,6 +7,8 @@
 
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { publish } from "@/lib/centrifugo";
+import { THREAD_NOTIFICATION_LEVEL_CHANGED, userChannel } from "@/lib/channels";
 import {
   defaultThreadLevel,
   isThreadNotificationLevel,
@@ -40,12 +42,22 @@ export async function setThreadNotificationLevel(
     await prisma.threadNotificationPref.deleteMany({
       where: { userId: user.id, threadKey },
     });
+    void publish(userChannel(user.id), {
+      type: THREAD_NOTIFICATION_LEVEL_CHANGED,
+      threadKey,
+      level,
+    });
     return { level, defaultLevel, stored: false };
   }
   await prisma.threadNotificationPref.upsert({
     where: { userId_threadKey: { userId: user.id, threadKey } },
     create: { userId: user.id, threadKey, level },
     update: { level },
+  });
+  void publish(userChannel(user.id), {
+    type: THREAD_NOTIFICATION_LEVEL_CHANGED,
+    threadKey,
+    level,
   });
   return { level, defaultLevel, stored: true };
 }
@@ -62,6 +74,22 @@ export async function getThreadNotificationLevel(
   });
   const level = row && isThreadNotificationLevel(row.level) ? row.level : defaultLevel;
   return { level, defaultLevel, stored: Boolean(row) };
+}
+
+/** All stored per-thread levels for the current user (absent keys mean "all"). */
+export async function getMyThreadNotificationLevels(): Promise<
+  Record<string, ThreadNotificationLevel>
+> {
+  const user = await requireUser();
+  const rows = await prisma.threadNotificationPref.findMany({
+    where: { userId: user.id },
+    select: { threadKey: true, level: true },
+  });
+  const out: Record<string, ThreadNotificationLevel> = {};
+  for (const r of rows) {
+    if (isThreadNotificationLevel(r.level)) out[r.threadKey] = r.level;
+  }
+  return out;
 }
 
 /** Thread keys this person set to "none" — for a muted icon in lists. */

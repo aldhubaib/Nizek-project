@@ -159,6 +159,8 @@ export function ThreadSidebar({
   const currentMemberId = cent?.memberId ?? "";
   const typingLabels = useInboxTyping(currentMemberId);
   const threadUnread = useNotificationStore((s) => s.threadUnread);
+  const threadMentionUnread = useNotificationStore((s) => s.threadMentionUnread);
+  const threadLevels = useNotificationStore((s) => s.threadLevels);
   const threadPreviews = useNotificationStore((s) => s.threadPreviews);
   const lastInboxThreadId = useNotificationStore((s) => s.lastInboxThreadId);
   const inboxResync = useNotificationStore((s) => s.inboxResync);
@@ -342,6 +344,11 @@ export function ThreadSidebar({
           t.id === activeThreadId
             ? 0
             : (threadUnread[t.id] ?? t.unread);
+        const mentionUnread =
+          t.id === activeThreadId
+            ? false
+            : (threadMentionUnread[t.id] ?? t.mentionUnread ?? false);
+        const notifications = threadLevels[t.id] ?? t.notifications ?? "all";
         const previewNewer =
           preview &&
           (!t.lastAt ||
@@ -349,6 +356,8 @@ export function ThreadSidebar({
         return {
           ...t,
           unread,
+          mentionUnread,
+          notifications,
           lastMessage: previewNewer ? preview.lastMessage : t.lastMessage,
           lastAuthor: previewNewer ? preview.lastAuthor : t.lastAuthor,
           lastAt: previewNewer ? preview.lastAt : t.lastAt,
@@ -368,7 +377,7 @@ export function ThreadSidebar({
         const tb = b.lastAt ? new Date(b.lastAt).getTime() : 0;
         return tb - ta;
       });
-  }, [liveThreads, tab, q, threadPreviews, threadUnread, activeThreadId]);
+  }, [liveThreads, tab, q, threadPreviews, threadUnread, threadMentionUnread, threadLevels, activeThreadId]);
 
   // Pinned above every group, so it never scrolls away behind newer chatter.
   const announcementsRow = useMemo(

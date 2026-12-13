@@ -12,8 +12,12 @@ import { prisma } from "@/lib/prisma";
  * time it was saved. So the same `updateMeetingNote` runs (its rights, its history row), and
  * the collaborative copy is dropped: the next collaborative open seeds from this HTML.
  */
-export async function saveNoteBody(input: { noteId: string; content: string }) {
-  const updated = await updateMeetingNote({ noteId: input.noteId, content: input.content });
+export async function saveNoteBody(input: { noteId: string; content: string; publish?: boolean }) {
+  const updated = await updateMeetingNote({
+    noteId: input.noteId,
+    content: input.content,
+    ...(input.publish !== undefined ? { publish: input.publish } : {}),
+  });
   await prisma.meetingNote.update({ where: { id: input.noteId }, data: { ydoc: null } });
   return updated;
 }

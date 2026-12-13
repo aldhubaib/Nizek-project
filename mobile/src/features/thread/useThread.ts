@@ -36,6 +36,7 @@ import { noteLocalRead, patchInboxCache, sortThreads } from "@/features/inbox/us
 import { reactionExcerpt, reactionPreviewLine } from "@/lib/reaction-preview";
 import { formatVoiceClock } from "@/features/voice/waveform";
 import { useActiveThreadHeartbeat } from "@/features/push/useActiveThreadHeartbeat";
+import { subscribeThreadRefresh } from "./active-thread";
 
 export type LocalFile = {
   uri: string;
@@ -258,11 +259,23 @@ export function useThread(threadId: string, focusMessageId?: string) {
   // ── Catch-up after a gap ───────────────────────────────────────────────────
   const refreshingRef = useRef(false);
   const pendingRefreshRef = useRef(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, []);
   const applyPeerMeta = useCallback((nextMeta: ThreadMeta) => {
     setPeerReads(nextMeta.peerReads ?? {});
     setPeerDeliveries(nextMeta.peerDeliveries ?? nextMeta.peerReads ?? {});
   }, []);
-  const refreshLatest = useCallback(async () => {
+  const refreshLatest = useCallback(async (opts?: { retryOnFail?: boolean }) => {
     if (refreshingRef.current) {
       // Another pass is queued; it runs when the current one finishes.
       pendingRefreshRef.current = true;
@@ -277,8 +290,13 @@ export function useThread(threadId: string, focusMessageId?: string) {
           let replace = since === null;
           if (since !== null) {
             const changes = await api.threadChanges(threadId, since);
+            if (!mountedRef.current) return;
             if (!changes.truncated) {
-              setMessages((prev) => applyThreadChanges(prev, changes));
+              setMessages((prev) => {
+                const next = applyThreadChanges(prev, changes);
+                messagesRef.current = next;
+                return next;
+              });
               upsertThreadMessages(threadId, changes.messages, changes.serverTime);
               deleteThreadMessages(threadId, changes.deletedIds);
               if (changes.peerReads) setPeerReads(changes.peerReads);
@@ -302,6 +320,7 @@ export function useThread(threadId: string, focusMessageId?: string) {
           // truncated; otherwise `/changes` already updated messages + receipts.
           if (replace) {
             const res = await api.thread(threadId);
+            if (!mountedRef.current) return;
             const nextMsgs = replaceThreadMessages(res.page.messages);
             metaRef.current = res.meta;
             messagesRef.current = nextMsgs;
@@ -318,7 +337,14 @@ export function useThread(threadId: string, focusMessageId?: string) {
             });
           }
         } catch {
-          // Best effort — the next event or foreground resumes it.
+          // On push-tap wake from background, the OS network stack can take a
+          // moment to resume. Retry once shortly so the tapped message lands.
+          if (opts?.retryOnFail && mountedRef.current && !retryTimerRef.current) {
+            retryTimerRef.current = setTimeout(() => {
+              retryTimerRef.current = null;
+              if (mountedRef.current) void refreshLatest({ retryOnFail: false });
+            }, 700);
+          }
         }
       } while (pendingRefreshRef.current);
     } finally {
@@ -329,11 +355,17 @@ export function useThread(threadId: string, focusMessageId?: string) {
   useEffect(() => {
     if (!focusMessageId && metaRef.current) {
       // Already painted from SQLite on frame 1 — catch up via `/changes`.
-      void refreshLatest();
+      void refreshLatest({ retryOnFail: true });
       return;
     }
     load(focusMessageId);
   }, [load, focusMessageId, refreshLatest]);
+
+  useEffect(() => {
+    return subscribeThreadRefresh(threadId, () => {
+      void refreshLatest({ retryOnFail: true });
+    });
+  }, [threadId, refreshLatest]);
 
   // ── Read state ─────────────────────────────────────────────────────────────
   const clearLocalInboxUnread = useCallback(() => {
@@ -372,15 +404,10 @@ export function useThread(threadId: string, focusMessageId?: string) {
   }, [loading, error, markRead]);
 
   useEffect(() => {
-    let hiddenAt: number | null = null;
     const sub = AppState.addEventListener("change", (state) => {
-      if (state !== "active") {
-        hiddenAt = hiddenAt ?? Date.now();
-        return;
-      }
+      if (state !== "active") return;
       markRead();
-      if (hiddenAt && Date.now() - hiddenAt > 10_000) void refreshLatest();
-      hiddenAt = null;
+      void refreshLatest({ retryOnFail: true });
     });
     return () => {
       sub.remove();

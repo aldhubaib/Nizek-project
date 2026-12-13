@@ -4,9 +4,16 @@ import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useCentrifugo } from "@/components/realtime/centrifugo-provider";
 import { useChannel } from "@/components/realtime/hooks";
-import { userChannel, NOTIFICATION_NEW, NOTIFICATION_READ, NOTIFICATION_READ_ALL } from "@/lib/channels";
+import {
+  userChannel,
+  NOTIFICATION_NEW,
+  NOTIFICATION_READ,
+  NOTIFICATION_READ_ALL,
+  THREAD_NOTIFICATION_LEVEL_CHANGED,
+} from "@/lib/channels";
 import { getUnreadCount } from "@/actions/notifications";
 import { getInboxUnreadCount } from "@/actions/messages";
+import { getMyThreadNotificationLevels } from "@/actions/notification-preferences";
 import { updateAppBadge } from "@/lib/app-badge";
 import { closePushBannersByTags } from "@/lib/close-push-banners";
 import {
@@ -48,6 +55,7 @@ export function NotificationRealtimeProvider({
   const setNotificationUnread = useNotificationStore((s) => s.setNotificationUnread);
   const setInboxUnread = useNotificationStore((s) => s.setInboxUnread);
   const setLastSound = useNotificationStore((s) => s.setLastSound);
+  const hydrateThreadLevels = useNotificationStore((s) => s.hydrateThreadLevels);
   const requestInboxResync = useNotificationStore((s) => s.requestInboxResync);
 
   useEffect(() => {
@@ -61,16 +69,24 @@ export function NotificationRealtimeProvider({
     getInboxUnreadCount()
       .then(setInboxUnread)
       .catch(() => {});
-  }, [setNotificationUnread, setInboxUnread]);
+    getMyThreadNotificationLevels()
+      .then(hydrateThreadLevels)
+      .catch(() => {});
+  }, [setNotificationUnread, setInboxUnread, hydrateThreadLevels]);
 
   const seedAll = useCallback(() => {
-    Promise.all([getUnreadCount(), getInboxUnreadCount()])
-      .then(([unread, inboxUnread]) => {
+    Promise.all([
+      getUnreadCount(),
+      getInboxUnreadCount(),
+      getMyThreadNotificationLevels(),
+    ])
+      .then(([unread, inboxUnread, levels]) => {
         setNotificationUnread(unread);
         setInboxUnread(inboxUnread);
+        hydrateThreadLevels(levels);
       })
       .catch(() => {});
-  }, [setNotificationUnread, setInboxUnread]);
+  }, [setNotificationUnread, setInboxUnread, hydrateThreadLevels]);
 
   useEffect(() => {
     seedCounts();
@@ -130,6 +146,13 @@ export function NotificationRealtimeProvider({
         }
       }
 
+      if (payload.type === THREAD_NOTIFICATION_LEVEL_CHANGED) {
+        getInboxUnreadCount()
+          .then(setInboxUnread)
+          .catch(() => {});
+        return;
+      }
+
       if (payload.type !== NOTIFICATION_NEW) return;
 
       const decision = decideNotificationSound(payload as SoundEventPayload, {
@@ -138,6 +161,7 @@ export function NotificationRealtimeProvider({
           document.visibilityState === "visible" && document.hasFocus(),
         pathname: pathnameRef.current,
         soundEnabled: isNotificationSoundEnabled(),
+        threadLevels: useNotificationStore.getState().threadLevels,
       });
       setLastSound({
         played: decision.play,

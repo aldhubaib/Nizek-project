@@ -206,6 +206,8 @@ export async function sendDeadlineReminderForNote(options: {
       body: preview,
       linkUrl,
       tag: pushTag,
+      threadKey: `project-${note.projectId}`,
+      mentionedIds: [],
     });
     if (rows.length > 0) {
       void enqueuePush(

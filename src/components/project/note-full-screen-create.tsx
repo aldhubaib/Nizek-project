@@ -103,7 +103,8 @@ export function NoteFullScreenCreate({
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
   const [noteType, setNoteType] = useState<NoteType | null>(createTypes.length === 1 ? createTypes[0] : null);
   const [sprintStatus, setSprintStatus] = useState(initialSprintStatus ?? "");
-  const [saving, setSaving] = useState(false);
+  const [savingMode, setSavingMode] = useState<null | "draft" | "publish">(null);
+  const saving = savingMode !== null;
   const [typeError, setTypeError] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const onCreatedRef = useRef(onCreated);
@@ -354,14 +355,14 @@ export function NoteFullScreenCreate({
     return sprintTasks.filter((task) => task.stage !== "DONE" && !reasons[task.id]).length;
   }, [showScopeChanges, content, sprintTasks]);
 
-  async function handleSave() {
+  async function handleSave(draft: boolean) {
     if (!noteType) { setTypeError(true); return; }
     // Documents predating the merge still carry these; nothing creates them.
     if (noteType === "SPRINT_PLANNING" || noteType === "SPRINT_REVIEW") return;
     if (!title.trim()) return;
     setTypeError(false);
     setSaveError(null);
-    setSaving(true);
+    setSavingMode(draft ? "draft" : "publish");
     try {
       const created = await createMeetingNote({
         projectId,
@@ -369,6 +370,7 @@ export function NoteFullScreenCreate({
         content,
         date: (isSprintDoc && documentDateIsoFromPlanningHtml(content)) || date,
         noteType,
+        draft,
         ...(taskId ? { taskId } : {}),
         ...(isDeadline ? { roadmapStatus: "PLANNED" } : {}),
       });
@@ -377,7 +379,7 @@ export function NoteFullScreenCreate({
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Could not save");
     } finally {
-      setSaving(false);
+      setSavingMode(null);
     }
   }
 
@@ -398,14 +400,26 @@ export function NoteFullScreenCreate({
   };
 
   const saveButton = (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-s">
       {onCancel && (
         <Button variant="ghost" size="sm" onClick={onCancel} disabled={saving}>
           Cancel
         </Button>
       )}
-      <Button size="sm" onClick={handleSave} disabled={saving || !title.trim()}>
-        {saving ? "Saving..." : "Save"}
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => handleSave(true)}
+        disabled={saving || !title.trim()}
+      >
+        {savingMode === "draft" ? "Saving..." : "Save draft"}
+      </Button>
+      <Button
+        size="sm"
+        onClick={() => handleSave(false)}
+        disabled={saving || !title.trim()}
+      >
+        {savingMode === "publish" ? "Publishing..." : "Publish"}
       </Button>
     </div>
   );

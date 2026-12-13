@@ -60,18 +60,21 @@ export function NoteDialog({ projectId, note, open, onClose, onCreated }: { proj
     }
   }
   const editing = note != null;
+  const isDraft = !editing || !note.publishedAt;
   const roadmap = draft.noteType === "DEADLINE";
   const busy = create.isPending || update.isPending;
   const canSave = draft.title.trim() !== "" && draft.date !== "" && !busy;
   const taskOptions = (tasks.data ?? []).slice().sort((a, b) => b.taskNumber - a.taskNumber);
+  const [submitMode, setSubmitMode] = React.useState<"draft" | "publish">("publish");
 
-  const save = (e: React.FormEvent) => {
-    e.preventDefault();
+  const submit = (mode: "draft" | "publish") => {
     if (!canSave) return;
+    setSubmitMode(mode);
     setError(null);
     const fail = (err: unknown) => setError(errorText(err));
+    const publish = mode === "publish";
     if (editing) {
-      const changes: Parameters<typeof update.mutate>[0] = { noteId: note.id };
+      const changes: Parameters<typeof update.mutate>[0] = { noteId: note.id, publish };
       if (draft.title.trim() !== note.title) changes.title = draft.title.trim();
       if (draft.date !== dayOf(note.date)) changes.date = draft.date;
       if ((draft.content || "") !== (note.content ?? "")) changes.content = draft.content;
@@ -80,7 +83,7 @@ export function NoteDialog({ projectId, note, open, onClose, onCreated }: { proj
         const was = (note as Partial<NoteDetail>).workingDays;
         if (draft.workingDays !== (was != null ? String(was) : "")) changes.workingDays = draft.workingDays === "" ? null : draft.workingDays;
       }
-      if (Object.keys(changes).length === 1) {
+      if (Object.keys(changes).length === 2 && !(publish && !note.publishedAt)) {
         onClose();
         return;
       }
@@ -93,6 +96,7 @@ export function NoteDialog({ projectId, note, open, onClose, onCreated }: { proj
         content: draft.content,
         date: draft.date,
         noteType: draft.noteType,
+        draft: !publish,
         dueDate: roadmap && draft.dueDate ? draft.dueDate : undefined,
         workingDays: roadmap && draft.workingDays !== "" ? draft.workingDays : undefined,
         taskId: draft.taskId !== "none" ? draft.taskId : undefined,
@@ -105,6 +109,11 @@ export function NoteDialog({ projectId, note, open, onClose, onCreated }: { proj
         onError: fail,
       },
     );
+  };
+
+  const save = (e: React.FormEvent) => {
+    e.preventDefault();
+    submit("publish");
   };
 
   return (
@@ -193,8 +202,11 @@ export function NoteDialog({ projectId, note, open, onClose, onCreated }: { proj
                 Cancel
               </Button>
             </DialogClose>
+            <Button type="button" variant="outline" disabled={!canSave} onClick={() => submit("draft")} data-testid="note-save-draft">
+              {busy && submitMode === "draft" ? "Saving…" : isDraft ? "Save draft" : "Save"}
+            </Button>
             <Button type="submit" disabled={!canSave} data-testid="note-save">
-              {busy ? "Saving…" : editing ? "Save" : "Add note"}
+              {busy && submitMode === "publish" ? "Publishing…" : isDraft ? "Publish" : "Save & publish"}
             </Button>
           </DialogFooter>
         </form>

@@ -115,6 +115,54 @@ describe("shouldPlayNotificationSound", () => {
       ),
     ).toEqual({ play: true, reason: "played" });
   });
+
+  it("stays silent when the thread is muted ('none')", () => {
+    expect(
+      decideNotificationSound(
+        {
+          type: NOTIFICATION_NEW,
+          threadKey: "conv-1",
+          notification: { type: "message", linkUrl: "/dashboard/messages/conv-1" },
+        },
+        { ...focusedCtx, threadLevels: { "conv-1": "none" } },
+      ),
+    ).toEqual({ play: false, reason: "thread-muted" });
+
+    // Also suppresses mentions when muted
+    expect(
+      decideNotificationSound(
+        {
+          type: NOTIFICATION_NEW,
+          notification: { type: "mention", linkUrl: "/dashboard/messages/project-p1" },
+        },
+        { ...focusedCtx, threadLevels: { "project-p1": "none" } },
+      ),
+    ).toEqual({ play: false, reason: "thread-muted" });
+  });
+
+  it("stays silent for non-mentions when thread is 'mentions' only, chimes for mentions", () => {
+    expect(
+      decideNotificationSound(
+        {
+          type: NOTIFICATION_NEW,
+          threadKey: "project-p1",
+          notification: { type: "message", linkUrl: "/dashboard/messages/project-p1" },
+        },
+        { ...focusedCtx, threadLevels: { "project-p1": "mentions" } },
+      ),
+    ).toEqual({ play: false, reason: "mentions-only" });
+
+    expect(
+      decideNotificationSound(
+        {
+          type: NOTIFICATION_NEW,
+          threadKey: "project-p1",
+          notification: { type: "mention", linkUrl: "/dashboard/messages/project-p1" },
+        },
+        { ...focusedCtx, threadLevels: { "project-p1": "mentions" } },
+      ),
+    ).toEqual({ play: true, reason: "played" });
+  });
 });
 
 describe("isViewingLink", () => {

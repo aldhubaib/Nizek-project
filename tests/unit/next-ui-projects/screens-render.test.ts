@@ -431,6 +431,7 @@ vi.mock("@/next-ui/data/notes", () => ({
   useNoteLabel: () => "Kickoff meeting",
   useCreateNote: idle,
   useUpdateNote: idle,
+  usePublishNote: idle,
   useDeleteNote: idle,
   useToggleNoteDone: idle,
 }));

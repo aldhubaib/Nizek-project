@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { format } from "date-fns";
-import { CheckCircle2, Circle, Pencil, Plus, StickyNote, Trash2 } from "lucide-react";
+import { CheckCircle2, Circle, Pencil, Plus, Send, StickyNote, Trash2 } from "lucide-react";
 
 import { taskCode } from "@/lib/task-label";
 import {
@@ -19,7 +19,7 @@ import {
   useList,
   type SortDef,
 } from "@/next-ui/blocks";
-import { useProjectNotes, useToggleNoteDone, type NoteRow } from "@/next-ui/data/notes";
+import { useProjectNotes, usePublishNote, useToggleNoteDone, type NoteRow } from "@/next-ui/data/notes";
 import { excerpt, htmlToParagraphs } from "@/next-ui/lib/safe-html";
 import { childId, hrefFromEntry } from "@/next-ui/panes";
 import { filterGroup, optionsOf, usePageFilters } from "@/next-ui/patterns/filter-menu";
@@ -66,6 +66,7 @@ export function NotesView({ projectId, rights }: { projectId: string; rights?: V
   const filters = usePageFilters(`notes:${projectId}`);
   const view = usePageView("notes", "cards");
   const toggleDone = useToggleNoteDone(projectId);
+  const publishNote = usePublishNote(projectId);
   const [dialog, setDialog] = React.useState<null | { kind: "new" } | { kind: "edit" | "delete"; note: NoteRow }>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
   const canWrite = rights?.canWriteNotes ?? false;
@@ -126,6 +127,12 @@ export function NotesView({ projectId, rights }: { projectId: string; rights?: V
           <DropdownMenuItem onSelect={() => setDialog({ kind: "edit", note: n })} data-testid="edit-note">
             <Pencil />
             Edit
+          </DropdownMenuItem>
+        )}
+        {editable && !n.publishedAt && (
+          <DropdownMenuItem onSelect={() => publishNote.mutate(n.id, { onError: (err) => setNotice(errorText(err)) })} data-testid="publish-note">
+            <Send />
+            Publish
           </DropdownMenuItem>
         )}
         {editable && n.noteType === "DEADLINE" && (
@@ -202,6 +209,7 @@ export function noteHref(projectId: string, n: Pick<NoteRow, "id" | "noteType" |
 function NoteItem({ note: n, projectId, cards, menu }: { note: Row; projectId: string; cards: boolean; menu?: React.ReactNode }) {
   const href = noteHref(projectId, n);
   const done = Boolean(n.completedAt);
+  const isDraft = !n.publishedAt && n.noteType !== "SPRINT_DOC";
   const comments = n.commentThreads?.length ?? 0;
   const title = <span className={done ? "line-through" : undefined}>{n.title}</span>;
   // the facts beyond the date: the task, a roadmap item's due date, done, the comments
@@ -225,10 +233,13 @@ function NoteItem({ note: n, projectId, cards, menu }: { note: Row; projectId: s
         href={href}
         muted={done}
         kind={
-          <Chip variant="secondary">
-            <KindIcon className={kind.color} />
-            {kind.label}
-          </Chip>
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <Chip variant="secondary">
+              <KindIcon className={kind.color} />
+              {kind.label}
+            </Chip>
+            {isDraft && <Chip variant="outline">Draft</Chip>}
+          </span>
         }
         count={menu && <span className="-my-2 -me-2 flex items-center opacity-70 group-hover/card:opacity-100 group-focus-within/card:opacity-100">{menu}</span>}
         title={title}
@@ -255,6 +266,7 @@ function NoteItem({ note: n, projectId, cards, menu }: { note: Row; projectId: s
   const meta = (
     <>
       <Chip variant="secondary">{noteTypeLabel(n.noteType)}</Chip>
+      {isDraft && <Chip variant="outline">Draft</Chip>}
       <Fact>{format(new Date(n.date), "d MMM yyyy")}</Fact>
       {n.author?.name && <Fact label="by">{n.author.name}</Fact>}
       {facts}

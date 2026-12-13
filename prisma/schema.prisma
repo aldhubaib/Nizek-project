@@ -764,6 +764,7 @@ model MeetingNote {
   startedAt      DateTime?
   workingDays    Int?
   completedAt    DateTime?
+  publishedAt    DateTime?
   roadmapStatus  RoadmapStatus @default(PLANNED)
 
   projectId String

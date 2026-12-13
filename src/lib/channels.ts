@@ -56,3 +56,4 @@ export const TYPING_EVENT = "typing";
 export const NOTIFICATION_NEW = "notification.new";
 export const NOTIFICATION_READ = "notification.read";
 export const NOTIFICATION_READ_ALL = "notification.read-all";
+export const THREAD_NOTIFICATION_LEVEL_CHANGED = "thread.notification-level";

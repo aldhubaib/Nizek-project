@@ -3,12 +3,14 @@ import {
   NOTIFICATION_NEW,
   NOTIFICATION_READ,
   NOTIFICATION_READ_ALL,
+  THREAD_NOTIFICATION_LEVEL_CHANGED,
 } from "@/lib/channels";
 import {
   applyRealtimeEvent,
   clearThreadUnreadState,
   hydrateInboxThreadsState,
   initialNotificationRealtimeState,
+  setThreadLevelState,
   type NotificationItem,
   type NotificationRealtimeState,
 } from "@/lib/notification-realtime-state";
@@ -134,8 +136,9 @@ describe("applyRealtimeEvent", () => {
     expect(second.threadUnread["conv-1"]).toBe(1);
   });
 
-  it("inbox-only (muted) still shows an unread count", () => {
-    const next = apply(initialNotificationRealtimeState, {
+  it("muted thread updates row unread & preview without bumping outside inboxUnread badge", () => {
+    const muted = setThreadLevelState(initialNotificationRealtimeState, "conv-1", "none");
+    const next = apply(muted, {
       type: "inbox",
       threadId: "conv-1",
       authorId: "other",
@@ -143,9 +146,51 @@ describe("applyRealtimeEvent", () => {
       lastMessage: "muted still live",
       lastAt: "2026-01-01T00:00:01.000Z",
     });
-    expect(next.inboxUnread).toBe(1);
+    expect(next.inboxUnread).toBe(0);
     expect(next.threadUnread["conv-1"]).toBe(1);
     expect(next.threadPreviews["conv-1"].lastMessage).toBe("muted still live");
+  });
+
+  it("mentions-only thread bumps outside inboxUnread only when user is mentioned", () => {
+    const mentionsOnly = setThreadLevelState(
+      initialNotificationRealtimeState,
+      "project-1",
+      "mentions",
+    );
+    const plain = apply(mentionsOnly, {
+      type: "inbox",
+      threadId: "project-1",
+      authorId: "other",
+      lastAuthor: "Sam",
+      lastMessage: "plain chat",
+      lastAt: "2026-01-01T00:00:01.000Z",
+      mentionedIds: [],
+    });
+    expect(plain.inboxUnread).toBe(0);
+    expect(plain.threadUnread["project-1"]).toBe(1);
+    expect(plain.threadMentionUnread["project-1"]).toBeUndefined();
+
+    const mentioned = apply(plain, {
+      type: "inbox",
+      threadId: "project-1",
+      authorId: "other",
+      lastAuthor: "Sam",
+      lastMessage: "@me look",
+      lastAt: "2026-01-01T00:00:02.000Z",
+      mentionedIds: ["me"],
+    });
+    expect(mentioned.inboxUnread).toBe(1);
+    expect(mentioned.threadUnread["project-1"]).toBe(2);
+    expect(mentioned.threadMentionUnread["project-1"]).toBe(true);
+  });
+
+  it("updates threadLevels live on thread.notification-level event", () => {
+    const next = apply(initialNotificationRealtimeState, {
+      type: THREAD_NOTIFICATION_LEVEL_CHANGED,
+      threadKey: "project-1",
+      level: "none",
+    });
+    expect(next.threadLevels["project-1"]).toBe("none");
   });
 
   it("skips unread for the currently open thread", () => {

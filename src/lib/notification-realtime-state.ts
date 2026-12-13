@@ -2,7 +2,12 @@ import {
   NOTIFICATION_NEW,
   NOTIFICATION_READ,
   NOTIFICATION_READ_ALL,
+  THREAD_NOTIFICATION_LEVEL_CHANGED,
 } from "@/lib/channels";
+import {
+  isThreadNotificationLevel,
+  type ThreadNotificationLevel,
+} from "@/lib/notification-prefs";
 import {
   inboxThreadIdFromLinkUrl,
   inboxThreadIdsFromReadPayload,
@@ -48,6 +53,8 @@ export type NotificationRealtimeState = {
   notificationUnread: number;
   inboxUnread: number;
   threadUnread: Record<string, number>;
+  threadMentionUnread: Record<string, boolean>;
+  threadLevels: Record<string, ThreadNotificationLevel>;
   threadPreviews: Record<string, ThreadPreview>;
   items: NotificationItem[];
   lastEvent: LastRealtimeEvent | null;
@@ -62,6 +69,8 @@ export const initialNotificationRealtimeState: NotificationRealtimeState = {
   notificationUnread: 0,
   inboxUnread: 0,
   threadUnread: {},
+  threadMentionUnread: {},
+  threadLevels: {},
   threadPreviews: {},
   items: [],
   lastEvent: null,
@@ -103,6 +112,13 @@ type InboxPayload = {
   lastAuthor?: string;
   lastMessage?: string;
   lastAt?: string;
+  mentionedIds?: string[];
+};
+
+type ThreadLevelPayload = {
+  type?: string;
+  threadKey?: string;
+  level?: string;
 };
 
 function rememberSeen(ids: string[], id: string): string[] {
@@ -131,26 +147,6 @@ function wasRecentlyCleared(
 ): boolean {
   const at = state.recentlyCleared[threadId];
   return typeof at === "number" && now - at < CLEARED_HOLD_MS;
-}
-
-function bumpUnread(
-  state: NotificationRealtimeState,
-  threadId: string | null,
-): NotificationRealtimeState {
-  if (!threadId) {
-    return {
-      ...state,
-      inboxUnread: state.inboxUnread + 1,
-    };
-  }
-  return {
-    ...state,
-    inboxUnread: state.inboxUnread + 1,
-    threadUnread: {
-      ...state.threadUnread,
-      [threadId]: (state.threadUnread[threadId] ?? 0) + 1,
-    },
-  };
 }
 
 function applyNotificationNew(
@@ -314,6 +310,15 @@ function applyInbox(
     !wasRecentlyCleared(state, threadId, now) &&
     !duplicatePreview;
 
+  const mentionedMe = Boolean(
+    ctx.currentUserId &&
+      Array.isArray(payload.mentionedIds) &&
+      payload.mentionedIds.includes(ctx.currentUserId),
+  );
+  const level = state.threadLevels[threadId] ?? "all";
+  const countsTowardOutsideBadge =
+    level === "all" || (level === "mentions" && mentionedMe);
+
   let next: NotificationRealtimeState = {
     ...state,
     threadPreviews,
@@ -328,8 +333,60 @@ function applyInbox(
       now,
     ),
   };
-  if (shouldBump) next = bumpUnread(next, threadId);
+  if (shouldBump) {
+    const prevUnread = next.threadUnread[threadId] ?? 0;
+    const prevMention = next.threadMentionUnread[threadId] ?? false;
+    const nextMention = prevMention || mentionedMe;
+    const wasCounted =
+      level === "all"
+        ? prevUnread > 0
+        : level === "mentions"
+          ? prevUnread > 0 && prevMention
+          : false;
+    const shouldIncrementBadge = countsTowardOutsideBadge && !wasCounted;
+    next = {
+      ...next,
+      inboxUnread: shouldIncrementBadge ? next.inboxUnread + 1 : next.inboxUnread,
+      threadUnread: {
+        ...next.threadUnread,
+        [threadId]: prevUnread + 1,
+      },
+      ...(nextMention !== prevMention
+        ? {
+            threadMentionUnread: {
+              ...next.threadMentionUnread,
+              [threadId]: nextMention,
+            },
+          }
+        : {}),
+    };
+  }
   return next;
+}
+
+export function setThreadLevelState(
+  state: NotificationRealtimeState,
+  threadKey: string,
+  level: ThreadNotificationLevel,
+): NotificationRealtimeState {
+  if (state.threadLevels[threadKey] === level) return state;
+  return {
+    ...state,
+    threadLevels: {
+      ...state.threadLevels,
+      [threadKey]: level,
+    },
+  };
+}
+
+export function hydrateThreadLevelsState(
+  state: NotificationRealtimeState,
+  levels: Record<string, ThreadNotificationLevel>,
+): NotificationRealtimeState {
+  return {
+    ...state,
+    threadLevels: { ...state.threadLevels, ...levels },
+  };
 }
 
 export function applyRealtimeEvent(
@@ -339,7 +396,7 @@ export function applyRealtimeEvent(
 ): NotificationRealtimeState {
   const now = ctx.now ?? Date.now();
   const payload = data as
-    | (NotificationNewPayload & ReadPayload & InboxPayload)
+    | (NotificationNewPayload & ReadPayload & InboxPayload & ThreadLevelPayload)
     | null;
   if (!payload || typeof payload !== "object" || !payload.type) return state;
 
@@ -351,6 +408,12 @@ export function applyRealtimeEvent(
   }
   if (payload.type === NOTIFICATION_READ_ALL) {
     return applyReadAll(state, payload, now);
+  }
+  if (payload.type === THREAD_NOTIFICATION_LEVEL_CHANGED) {
+    if (payload.threadKey && isThreadNotificationLevel(payload.level)) {
+      return setThreadLevelState(state, payload.threadKey, payload.level);
+    }
+    return state;
   }
   if (payload.type === "inbox") {
     return applyInbox(state, payload, ctx, now);
@@ -364,14 +427,23 @@ export function clearThreadUnreadState(
   now = Date.now(),
 ): NotificationRealtimeState {
   const prev = state.threadUnread[threadId] ?? 0;
+  const prevMention = state.threadMentionUnread[threadId] ?? false;
+  const level = state.threadLevels[threadId] ?? "all";
+  const wasCounted =
+    level === "all"
+      ? prev > 0
+      : level === "mentions"
+        ? prev > 0 && prevMention
+        : false;
   const matching = state.items.filter(
     (n) => !n.read && inboxThreadIdFromLinkUrl(n.linkUrl) === threadId,
   );
   return {
     ...state,
     threadUnread: { ...state.threadUnread, [threadId]: 0 },
+    threadMentionUnread: { ...state.threadMentionUnread, [threadId]: false },
     recentlyCleared: { ...state.recentlyCleared, [threadId]: now },
-    inboxUnread: Math.max(0, state.inboxUnread - prev),
+    inboxUnread: wasCounted ? Math.max(0, state.inboxUnread - 1) : state.inboxUnread,
     notificationUnread: Math.max(0, state.notificationUnread - matching.length),
     items: state.items.map((n) =>
       inboxThreadIdFromLinkUrl(n.linkUrl) === threadId ? { ...n, read: true } : n,
@@ -388,17 +460,26 @@ export function hydrateInboxThreadsState(
     lastMessage: string;
     lastAuthor: string;
     lastAt: string;
+    mentionUnread?: boolean;
+    notifications?: ThreadNotificationLevel;
   }[],
   activeThreadId: string | null,
   now = Date.now(),
 ): NotificationRealtimeState {
   const threadUnread = { ...state.threadUnread };
+  const threadMentionUnread = { ...state.threadMentionUnread };
+  const threadLevels = { ...state.threadLevels };
   const threadPreviews = { ...state.threadPreviews };
   for (const t of threads) {
     if (t.id === activeThreadId || wasRecentlyCleared(state, t.id, now)) {
       threadUnread[t.id] = 0;
+      threadMentionUnread[t.id] = false;
     } else if (threadUnread[t.id] === undefined) {
       threadUnread[t.id] = Math.max(0, t.unread);
+      threadMentionUnread[t.id] = Boolean(t.mentionUnread);
+    }
+    if (t.notifications && threadLevels[t.id] === undefined) {
+      threadLevels[t.id] = t.notifications;
     }
     if (!threadPreviews[t.id] && t.lastAt) {
       threadPreviews[t.id] = {
@@ -408,7 +489,7 @@ export function hydrateInboxThreadsState(
       };
     }
   }
-  return { ...state, threadUnread, threadPreviews };
+  return { ...state, threadUnread, threadMentionUnread, threadLevels, threadPreviews };
 }
 
 export function replaceInboxThreadsState(
@@ -419,17 +500,26 @@ export function replaceInboxThreadsState(
     lastMessage: string;
     lastAuthor: string;
     lastAt: string;
+    mentionUnread?: boolean;
+    notifications?: ThreadNotificationLevel;
   }[],
   activeThreadId: string | null,
   now = Date.now(),
 ): NotificationRealtimeState {
   const threadUnread: Record<string, number> = { ...state.threadUnread };
+  const threadMentionUnread: Record<string, boolean> = { ...state.threadMentionUnread };
+  const threadLevels: Record<string, ThreadNotificationLevel> = { ...state.threadLevels };
   const threadPreviews = { ...state.threadPreviews };
   for (const t of threads) {
     if (t.id === activeThreadId || wasRecentlyCleared(state, t.id, now)) {
       threadUnread[t.id] = 0;
+      threadMentionUnread[t.id] = false;
     } else {
       threadUnread[t.id] = Math.max(0, t.unread);
+      threadMentionUnread[t.id] = Boolean(t.mentionUnread);
+    }
+    if (t.notifications) {
+      threadLevels[t.id] = t.notifications;
     }
     threadPreviews[t.id] = {
       lastMessage: t.lastMessage,
@@ -437,7 +527,7 @@ export function replaceInboxThreadsState(
       lastAt: t.lastAt,
     };
   }
-  return { ...state, threadUnread, threadPreviews };
+  return { ...state, threadUnread, threadMentionUnread, threadLevels, threadPreviews };
 }
 
 export function markItemsReadState(

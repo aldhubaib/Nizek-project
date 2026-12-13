@@ -17,7 +17,7 @@ import { onBeforeSignOut } from "@/lib/auth-client";
 import { APP_VERSION } from "@/lib/config";
 import type { InboxThread, UserEvent } from "@/lib/types";
 import { INBOX_QUERY_KEY, unreadAppBadgeCount } from "@/features/inbox/useInbox";
-import { getActiveThread } from "@/features/thread/active-thread";
+import { getActiveThread, requestThreadRefresh } from "@/features/thread/active-thread";
 import { useChannel, useRealtime, userChannel } from "@/realtime/centrifugo";
 import { getDeviceId } from "./device-id";
 import {
@@ -194,6 +194,7 @@ export function PushProvider({ children }: { children: ReactNode }) {
 function useNotificationTaps() {
   const response = Notifications.useLastNotificationResponse();
   const pathname = usePathname();
+  const queryClient = useQueryClient();
   const handledRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -208,6 +209,10 @@ function useNotificationTaps() {
     void Notifications.clearLastNotificationResponseAsync().catch(() => {});
 
     if (threadId) {
+      // Refresh in place even if this chat is already open, so the message
+      // from the push notification appears immediately without manual reload.
+      requestThreadRefresh(threadId);
+      void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY });
       if (pathname === `/chat/${threadId}`) return;
       // Already inside another chat → swap it, so Back returns to the list.
       const href = { pathname: "/chat/[threadId]", params: { threadId } } as const;
@@ -216,7 +221,7 @@ function useNotificationTaps() {
     } else {
       router.navigate("/");
     }
-  }, [response, pathname]);
+  }, [response, pathname, queryClient]);
 }
 
 /**

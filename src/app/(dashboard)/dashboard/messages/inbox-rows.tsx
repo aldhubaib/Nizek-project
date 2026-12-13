@@ -3,7 +3,7 @@
 import { memo } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { ChevronDown, Megaphone, Star, type LucideIcon } from "lucide-react";
+import { BellOff, ChevronDown, Megaphone, Star, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { outlineBadge } from "@/lib/task-label";
@@ -24,7 +24,13 @@ export function formatRelative(iso: string) {
 }
 
 export function unreadTotal(threads: InboxThread[]) {
-  return threads.reduce((sum, thread) => sum + Math.max(0, thread.unread), 0);
+  return threads.reduce((sum, thread) => {
+    const level = thread.notifications ?? "all";
+    if (level === "none") return sum;
+    if (thread.unread <= 0) return sum;
+    if (level === "mentions" && !thread.mentionUnread) return sum;
+    return sum + Math.max(0, thread.unread);
+  }, 0);
 }
 
 export const ThreadRow = memo(function ThreadRow({
@@ -44,6 +50,13 @@ export const ThreadRow = memo(function ThreadRow({
     if (active) return;
     prefetchInboxThread(thread, currentMemberId);
   };
+  const level = thread.notifications ?? "all";
+  const muted = level === "none";
+  const loudUnread =
+    thread.unread > 0 &&
+    !active &&
+    !muted &&
+    (level === "all" || Boolean(thread.mentionUnread));
   return (
     <Link
       href={`/dashboard/messages/${thread.id}`}
@@ -54,7 +67,7 @@ export const ThreadRow = memo(function ThreadRow({
         // WhatsApp-like row: tall touch target (~72–80px), large avatar, roomy padding.
         "flex min-h-[76px] items-center gap-m border-b border-border/30 px-app py-3.5 transition-colors active:bg-surface/70 hover:bg-surface/60 max-lg:min-h-[80px] max-lg:gap-4 max-lg:py-4 lg:min-h-[68px] lg:py-3",
         active && "bg-surface/80",
-        !thread.inactive && !thread.readOnly && thread.unread > 0 && !active && "bg-primary/[0.05]",
+        !thread.inactive && !thread.readOnly && loudUnread && "bg-primary/[0.05]",
         (thread.inactive || thread.readOnly) && "opacity-70 hover:opacity-100",
         (thread.inactive || thread.readOnly) && active && "opacity-100",
       )}
@@ -112,7 +125,7 @@ export const ThreadRow = memo(function ThreadRow({
           <span
             className={cn(
               "ms-auto shrink-0 text-xs leading-none",
-              thread.unread > 0 && !active
+              loudUnread
                 ? "font-medium text-primary"
                 : "text-muted-foreground",
             )}
@@ -124,7 +137,7 @@ export const ThreadRow = memo(function ThreadRow({
           <div
             className={cn(
               "min-w-0 flex-1 truncate text-s leading-snug max-lg:text-s",
-              thread.unread > 0 && !active
+              thread.unread > 0 && !active && !muted
                 ? "text-foreground/80"
                 : "text-muted-foreground",
             )}
@@ -137,8 +150,29 @@ export const ThreadRow = memo(function ThreadRow({
               thread.subtitle
             )}
           </div>
+          {muted && (
+            <BellOff
+              className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70"
+              aria-label="Muted"
+            />
+          )}
+          {thread.mentionUnread && !active && (
+            <span
+              className="shrink-0 text-xs font-bold leading-none text-primary"
+              aria-label="Mentions you"
+            >
+              @
+            </span>
+          )}
           {thread.unread > 0 && !active && (
-            <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-semibold leading-none text-primary-foreground">
+            <span
+              className={cn(
+                "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-xs font-semibold leading-none",
+                loudUnread
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-muted-foreground",
+              )}
+            >
               {formatUnreadBadge(thread.unread)}
             </span>
           )}
