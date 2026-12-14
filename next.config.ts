@@ -41,6 +41,7 @@ const nextConfig: NextConfig = {
       { protocol: "https", hostname: "**.cloudflarestorage.com" },
       { protocol: "https", hostname: "img.clerk.com" },
       { protocol: "https", hostname: "www.gravatar.com" },
+      { protocol: "https", hostname: "*.googleusercontent.com" },
     ],
   },
 };
