@@ -52,11 +52,19 @@ export const ThreadRow = memo(function ThreadRow({
   };
   const level = thread.notifications ?? "all";
   const muted = level === "none";
+  const markedUnread = thread.markedUnread === true && !active;
+  const attention = (thread.unread > 0 && !active) || markedUnread;
   const loudUnread =
-    thread.unread > 0 &&
     !active &&
     !muted &&
-    (level === "all" || Boolean(thread.mentionUnread));
+    ((thread.unread > 0 && (level === "all" || Boolean(thread.mentionUnread))) ||
+      markedUnread);
+  const showAuthor = !thread.oneToOne || thread.lastAuthor === "You";
+  const previewText = thread.lastMessage
+    ? showAuthor && thread.lastAuthor
+      ? `${thread.lastAuthor}: ${thread.lastMessage}`
+      : thread.lastMessage
+    : thread.subtitle;
   return (
     <Link
       href={`/dashboard/messages/${thread.id}`}
@@ -103,7 +111,7 @@ export const ThreadRow = memo(function ThreadRow({
           <span
             className={cn(
               "truncate text-s font-medium leading-tight",
-              thread.unread > 0 && !active && "font-semibold text-foreground",
+              attention && "font-semibold text-foreground",
               (thread.inactive || thread.readOnly) && "text-muted-foreground",
             )}
           >
@@ -137,18 +145,12 @@ export const ThreadRow = memo(function ThreadRow({
           <div
             className={cn(
               "min-w-0 flex-1 truncate text-s leading-snug max-lg:text-s",
-              thread.unread > 0 && !active && !muted
+              attention && !muted
                 ? "text-foreground/80"
                 : "text-muted-foreground",
             )}
           >
-            {typingLabel ? (
-              <span>{typingLabel}</span>
-            ) : thread.lastAuthor ? (
-              `${thread.lastAuthor}: ${thread.lastMessage}`
-            ) : (
-              thread.subtitle
-            )}
+            {typingLabel ? <span>{typingLabel}</span> : previewText}
           </div>
           {muted && (
             <BellOff
@@ -164,7 +166,7 @@ export const ThreadRow = memo(function ThreadRow({
               @
             </span>
           )}
-          {thread.unread > 0 && !active && (
+          {thread.unread > 0 && !active ? (
             <span
               className={cn(
                 "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-xs font-semibold leading-none",
@@ -175,7 +177,15 @@ export const ThreadRow = memo(function ThreadRow({
             >
               {formatUnreadBadge(thread.unread)}
             </span>
-          )}
+          ) : markedUnread ? (
+            <span
+              className={cn(
+                "size-2.5 shrink-0 rounded-full",
+                muted ? "bg-muted-foreground/60" : "bg-primary",
+              )}
+              aria-label="Marked unread"
+            />
+          ) : null}
         </div>
       </div>
     </Link>
@@ -280,7 +290,7 @@ export function ThreadGroup({
                 thread={thread}
                 active={pathname === `/dashboard/messages/${thread.id}`}
                 isOnline={
-                  thread.kind === "direct" &&
+                  thread.oneToOne === true &&
                   thread.peerMemberIds.some((id) => online.has(id))
                 }
                 currentMemberId={currentMemberId}

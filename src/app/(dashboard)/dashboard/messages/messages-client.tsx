@@ -6,17 +6,19 @@ import {
   Search,
   MessageSquare,
   Archive,
-  Folder,
-  Handshake,
   Star,
   PenSquare,
   MoreVertical,
-  Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { OverflowTabBar, type OverflowTabItem } from "@/components/overflow-tab-bar";
 import { cn } from "@/lib/utils";
+import {
+  buildInboxChips,
+  isDirectMessage,
+  matchesInboxFilter,
+  type InboxFilterId,
+} from "@/lib/inbox-filters";
 import {
   getInboxChangesSince,
   listImportantMessages,
@@ -42,23 +44,6 @@ import {
   ThreadGroup,
   ThreadRow,
 } from "./inbox-rows";
-
-type InboxTab = "all" | "direct" | "group" | "project" | "client" | "important";
-type InboxGroupId = "project" | "group" | "direct" | "client" | "inactive";
-
-const INBOX_TABS: OverflowTabItem<InboxTab>[] = [
-  { id: "all", label: "Chats" },
-  { id: "project", label: "Projects" },
-  { id: "group", label: "Groups" },
-  { id: "direct", label: "Direct" },
-  { id: "client", label: "Clients" },
-  { id: "important", label: "Important" },
-];
-
-const CLIENT_INBOX_TABS: OverflowTabItem<InboxTab>[] = [
-  { id: "all", label: "Chats" },
-  { id: "important", label: "Important" },
-];
 
 function useOnThread() {
   const pathname = usePathname();
@@ -98,17 +83,12 @@ export function ThreadSidebar({
   const router = useRouter();
   const onThread = useOnThread();
   const [q, setQ] = useState("");
-  const [tab, setTab] = useState<InboxTab>("all");
+  const [filter, setFilter] = useState<InboxFilterId>("all");
+  const [showImportant, setShowImportant] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [signOutOpen, setSignOutOpen] = useState(false);
-  const [openGroups, setOpenGroups] = useState<Record<InboxGroupId, boolean>>({
-    project: true,
-    group: true,
-    direct: true,
-    client: true,
-    inactive: false,
-  });
+  const [inactiveOpen, setInactiveOpen] = useState(false);
   const [importantMessages, setImportantMessages] = useState<
     ImportantMessageDTO[]
   >([]);
@@ -141,7 +121,7 @@ export function ThreadSidebar({
   }, [searchOpen]);
 
   useEffect(() => {
-    if (tab !== "important") return;
+    if (!showImportant) return;
     let cancelled = false;
     setImportantLoading(true);
     listImportantMessages()
@@ -157,7 +137,7 @@ export function ThreadSidebar({
     return () => {
       cancelled = true;
     };
-  }, [tab]);
+  }, [showImportant]);
 
   const cent = useCentrifugo();
   const online = usePresence(cent ? globalPresenceChannel() : null);
@@ -196,9 +176,9 @@ export function ThreadSidebar({
     clearThreadUnread(activeThreadId);
     setLiveThreads((prev) => {
       const idx = prev.findIndex((t) => t.id === activeThreadId);
-      if (idx === -1 || prev[idx].unread === 0) return prev;
+      if (idx === -1 || (prev[idx].unread === 0 && !prev[idx].markedUnread)) return prev;
       const next = [...prev];
-      next[idx] = { ...next[idx], unread: 0 };
+      next[idx] = { ...next[idx], unread: 0, markedUnread: false };
       return next;
     });
   }, [activeThreadId, clearThreadUnread]);
@@ -345,14 +325,17 @@ export function ThreadSidebar({
     };
   }, []);
 
-  const allRows = useMemo(() => {
+  const resolvedThreads = useMemo(() => {
     return liveThreads
+      .filter((t) => !t.noteComment)
       .map((t) => {
         const preview = threadPreviews[t.id];
         const unread =
           t.id === activeThreadId
             ? 0
             : (threadUnread[t.id] ?? t.unread);
+        const markedUnread =
+          t.id === activeThreadId ? false : t.markedUnread;
         const mentionUnread =
           t.id === activeThreadId
             ? false
@@ -365,20 +348,26 @@ export function ThreadSidebar({
         return {
           ...t,
           unread,
+          markedUnread,
           mentionUnread,
           notifications,
           lastMessage: previewNewer ? preview.lastMessage : t.lastMessage,
           lastAuthor: previewNewer ? preview.lastAuthor : t.lastAuthor,
           lastAt: previewNewer ? preview.lastAt : t.lastAt,
         };
-      })
+      });
+  }, [liveThreads, threadPreviews, threadUnread, threadMentionUnread, threadLevels, activeThreadId]);
+
+  const chips = useMemo(() => buildInboxChips(resolvedThreads), [resolvedThreads]);
+
+  const allRows = useMemo(() => {
+    const query = q.trim().toLowerCase();
+    return resolvedThreads
+      .filter((t) => matchesInboxFilter(t, filter))
       .filter((t) =>
-        tab === "all" || tab === "important" ? true : t.kind === tab,
-      )
-      .filter((t) =>
-        q
-          ? t.name.toLowerCase().includes(q.toLowerCase()) ||
-            t.subtitle.toLowerCase().includes(q.toLowerCase())
+        query
+          ? t.name.toLowerCase().includes(query) ||
+            t.subtitle.toLowerCase().includes(query)
           : true,
       )
       .sort((a, b) => {
@@ -386,9 +375,9 @@ export function ThreadSidebar({
         const tb = b.lastAt ? new Date(b.lastAt).getTime() : 0;
         return tb - ta;
       });
-  }, [liveThreads, tab, q, threadPreviews, threadUnread, threadMentionUnread, threadLevels, activeThreadId]);
+  }, [resolvedThreads, filter, q]);
 
-  // Pinned above every group, so it never scrolls away behind newer chatter.
+  // Pinned above every thread, so it never scrolls away behind newer chatter.
   const announcementsRow = useMemo(
     () => allRows.find((t) => t.kind === "announcements") ?? null,
     [allRows],
@@ -402,28 +391,7 @@ export function ThreadSidebar({
     () => allRows.filter((t) => t.inactive),
     [allRows],
   );
-  const showInactiveSection = tab !== "important" && inactiveRows.length > 0;
-  const groupChats = tab === "all" && !isClient;
-  const projectRows = useMemo(
-    () => rows.filter((t) => t.kind === "project"),
-    [rows],
-  );
-  const groupRows = useMemo(
-    () => rows.filter((t) => t.kind === "group"),
-    [rows],
-  );
-  const directRows = useMemo(
-    () => rows.filter((t) => t.kind === "direct"),
-    [rows],
-  );
-  const clientRows = useMemo(
-    () => rows.filter((t) => t.kind === "client"),
-    [rows],
-  );
-
-  function toggleGroup(id: InboxGroupId) {
-    setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
-  }
+  const showInactiveSection = !showImportant && inactiveRows.length > 0;
 
   const importantRows = useMemo(() => {
     const query = q.trim().toLowerCase();
@@ -459,11 +427,27 @@ export function ThreadSidebar({
               <span className="page-name min-w-0 truncate text-foreground">Chats</span>
             )}
           </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            className={cn(
+              "ms-auto size-11 rounded-full lg:size-9",
+              showImportant
+                ? "bg-orange/15 text-orange hover:bg-orange/20 hover:text-orange"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+            aria-label="Important messages"
+            aria-pressed={showImportant}
+            title="Important messages"
+            onClick={() => setShowImportant((v) => !v)}
+          >
+            <Star className={cn("h-5 w-5 lg:h-4 lg:w-4", showImportant && "fill-current")} />
+          </Button>
           {!isClient && (
             <Button
               variant="ghost"
               size="icon"
-              className="ms-auto size-11 rounded-full lg:size-9"
+              className="size-11 rounded-full lg:size-9"
               aria-label="New message"
               onClick={() => setComposeOpen(true)}
             >
@@ -475,7 +459,6 @@ export function ThreadSidebar({
             size="icon"
             className={cn(
               "size-11 rounded-full lg:size-9 lg:hidden",
-              !isClient ? "" : "ms-auto",
               searchOpen && "text-foreground bg-surface/80",
             )}
             aria-label="Search conversations"
@@ -508,7 +491,7 @@ export function ThreadSidebar({
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder={
-              tab === "important"
+              showImportant
                 ? "Search important messages"
                 : "Search conversations"
             }
@@ -518,13 +501,49 @@ export function ThreadSidebar({
             className="h-10 rounded-full border-0 bg-muted ps-10 text-[16px] shadow-none md:text-s lg:h-9"
           />
         </div>
-        <OverflowTabBar
-          className="mt-2.5"
-          items={isClient ? CLIENT_INBOX_TABS : INBOX_TABS}
-          value={tab}
-          onChange={setTab}
-          justify="start"
-        />
+        {!isClient && (
+          <div
+            role="tablist"
+            aria-label="Filter conversations"
+            className="mt-2.5 flex items-center gap-s overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {chips.map((chip) => {
+              const active = !showImportant && filter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    setShowImportant(false);
+                    setFilter(chip.id);
+                  }}
+                  className={cn(
+                    "inline-flex h-8 shrink-0 appearance-none items-center gap-xs rounded-full px-3 text-s font-medium leading-none whitespace-nowrap transition-colors",
+                    active
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground",
+                  )}
+                >
+                  <span className="text-s font-medium leading-none">
+                    {chip.label}
+                  </span>
+                  {chip.count != null && chip.count > 0 && (
+                    <span
+                      className={cn(
+                        "text-xs font-semibold leading-none tabular-nums",
+                        active ? "text-primary-foreground/90" : "text-foreground/80",
+                      )}
+                    >
+                      {chip.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Bottom padding clears the mobile bottom navigation bar. */}
@@ -538,7 +557,7 @@ export function ThreadSidebar({
         )}
         style={{ paddingTop: chromeH }}
       >
-        {tab === "important" ? (
+        {showImportant ? (
           <>
             {importantLoading && importantRows.length === 0 && (
               <li className="px-6 py-12 text-center text-s text-muted-foreground">
@@ -587,101 +606,52 @@ export function ThreadSidebar({
               <div className="text-s font-medium text-foreground">
                 {isClient
                   ? "No client chats yet"
-                  : tab === "direct"
+                  : filter === "direct"
                     ? "No direct messages yet"
-                    : tab === "client"
+                    : filter === "client"
                       ? "No client chats yet"
-                      : tab === "project"
+                      : filter === "project"
                         ? "No project chats yet"
                         : "No conversations yet"}
               </div>
               <p className="mt-1 text-s text-muted-foreground">
                 {isClient
                   ? "Waiting for your project team to enable client chat."
-                  : tab === "direct"
+                  : filter === "direct"
                     ? "Tap the compose button to start a conversation."
-                    : tab === "client"
+                    : filter === "client"
                       ? "Client chats appear here once a project enables them. Everyone on the project can view; only assigned people can reply."
                       : "Project chats open from each project — one group chat per project."}
               </p>
             </div>
           </li>
         )}
-        {groupChats ? (
-          <>
-            <ThreadGroup
-              label="Projects"
-              icon={Folder}
-              threads={projectRows}
-              open={openGroups.project}
-              onToggle={() => toggleGroup("project")}
-              pathname={pathname}
-              online={online}
+        {rows.map((thread) => (
+          <li key={thread.id}>
+            <ThreadRow
+              thread={thread}
+              active={pathname === `/dashboard/messages/${thread.id}`}
+              isOnline={
+                isDirectMessage(thread) &&
+                thread.peerMemberIds.some((id) => online.has(id))
+              }
               currentMemberId={currentMemberId}
-              typingLabels={typingLabels}
+              typingLabel={typingLabels[thread.id]}
             />
-            <ThreadGroup
-              label="Groups"
-              icon={Users}
-              threads={groupRows}
-              open={openGroups.group}
-              onToggle={() => toggleGroup("group")}
-              pathname={pathname}
-              online={online}
-              currentMemberId={currentMemberId}
-              typingLabels={typingLabels}
-            />
-            <ThreadGroup
-              label="Direct"
-              icon={MessageSquare}
-              threads={directRows}
-              open={openGroups.direct}
-              onToggle={() => toggleGroup("direct")}
-              pathname={pathname}
-              online={online}
-              currentMemberId={currentMemberId}
-              typingLabels={typingLabels}
-            />
-            <ThreadGroup
-              label="Clients"
-              icon={Handshake}
-              threads={clientRows}
-              open={openGroups.client}
-              onToggle={() => toggleGroup("client")}
-              pathname={pathname}
-              online={online}
-              currentMemberId={currentMemberId}
-              typingLabels={typingLabels}
-            />
-          </>
-        ) : (
-          rows.map((thread) => (
-            <li key={thread.id}>
-              <ThreadRow
-                thread={thread}
-                active={pathname === `/dashboard/messages/${thread.id}`}
-                isOnline={
-                  thread.kind === "direct" &&
-                  thread.peerMemberIds.some((id) => online.has(id))
-                }
-                currentMemberId={currentMemberId}
-                typingLabel={typingLabels[thread.id]}
-              />
-            </li>
-          ))
-        )}
+          </li>
+        ))}
 
         {showInactiveSection && (
           <ThreadGroup
             label="Inactive projects"
             icon={Archive}
             threads={inactiveRows}
-            open={openGroups.inactive}
-            onToggle={() => toggleGroup("inactive")}
+            open={inactiveOpen}
+            onToggle={() => setInactiveOpen((v) => !v)}
             pathname={pathname}
             online={online}
             currentMemberId={currentMemberId}
-              typingLabels={typingLabels}
+            typingLabels={typingLabels}
           />
         )}
           </>

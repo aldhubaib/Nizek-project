@@ -2700,7 +2700,7 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
   const [
     projects,
     clientConversations,
-    noteCommentConversations,
+    taskCommentConversations,
     dmConversations,
     groupConversations,
   ] = await Promise.all([
@@ -2761,25 +2761,12 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
     }),
     prisma.conversation.findMany({
       where: {
-        OR: [
-          { noteCommentThread: { isNot: null } },
-          { taskHighlightThread: { isNot: null } },
-        ],
+        taskHighlightThread: { isNot: null },
         participants: { some: { memberId: user.id } },
       },
       orderBy: { updatedAt: "desc" },
       take: 100,
       include: {
-        noteCommentThread: {
-          select: {
-            note: {
-              select: {
-                title: true,
-                project: { select: { id: true, name: true } },
-              },
-            },
-          },
-        },
         taskHighlightThread: {
           select: {
             task: {
@@ -2922,29 +2909,24 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
       };
     });
 
-  const noteCommentThreads: InboxThread[] = noteCommentConversations.map((c) => {
+  const taskCommentThreads: InboxThread[] = taskCommentConversations.map((c) => {
     const last = c.messages[0];
-    const note = c.noteCommentThread?.note;
     const task = c.taskHighlightThread?.task;
-    const isTask = Boolean(task) && !note;
-    const name = note?.title ?? task?.title ?? c.title ?? (isTask ? "Task comment" : "Note comment");
-    const notePayload = last ? decodeNoteCommentPayload(last.body) : null;
+    const name = task?.title ?? c.title ?? "Task comment";
     const taskPayload = last ? decodeTaskCommentPayload(last.body) : null;
     const bypassPayload = last ? decodeProofBypassPayload(last.body) : null;
-    const isBypass = Boolean(bypassPayload) && !note && !task;
-    const lastBody = notePayload
-      ? notePayload.comment
-      : taskPayload
-        ? taskPayload.comment
-        : bypassPayload
-          ? proofBypassPreview(bypassPayload)
-          : last
-            ? inboxPreview(last.body, last.attachments)
-            : "";
+    const isBypass = Boolean(bypassPayload) && !task;
+    const lastBody = taskPayload
+      ? taskPayload.comment
+      : bypassPayload
+        ? proofBypassPreview(bypassPayload)
+        : last
+          ? inboxPreview(last.body, last.attachments)
+          : "";
     const peer = c.participants.find((p) => p.memberId !== user.id);
-    const projectName = note?.project.name ?? task?.project.name ?? bypassPayload?.projectName;
-    const projectId = note?.project.id ?? task?.project.id ?? task?.projectId ?? bypassPayload?.projectId ?? null;
-    const threadLabel = isBypass ? "Video bypass" : isTask ? "Task comment" : "Note comment";
+    const projectName = task?.project.name ?? bypassPayload?.projectName;
+    const projectId = task?.project.id ?? task?.projectId ?? bypassPayload?.projectId ?? null;
+    const threadLabel = isBypass ? "Video bypass" : "Task comment";
     return {
       id: `conv-${c.id}`,
       kind: "direct" as const,
@@ -2964,7 +2946,6 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
       avatar: generateColor(name),
       initials: name.charAt(0).toUpperCase(),
       inactive: false,
-      noteComment: Boolean(note),
     };
   });
 
@@ -3023,15 +3004,15 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
     };
   });
 
-  const noteConvIds = new Set(noteCommentConversations.map((c) => c.id));
-  const uniqueDmThreads = dmThreads.filter((t) => !noteConvIds.has(t.conversationId!));
+  const taskConvIds = new Set(taskCommentConversations.map((c) => c.id));
+  const uniqueDmThreads = dmThreads.filter((t) => !taskConvIds.has(t.conversationId!));
 
   const overlaid = await withReactionActivity(user.id, [
     await buildAnnouncementsThread(user.id, unreadMap),
     ...projectThreads,
     ...groupThreads,
     ...clientThreads,
-    ...noteCommentThreads,
+    ...taskCommentThreads,
     ...uniqueDmThreads,
   ]);
   const pinned = overlaid.find((t) => t.kind === "announcements");
