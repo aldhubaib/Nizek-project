@@ -64,7 +64,7 @@ export type ReactionInboxJob = {
   projectId: string | null;
   taskId: string | null;
   conversationId: string | null;
-  kind: "client" | "direct" | "project";
+  kind: "client" | "direct" | "group" | "project";
   oneToOne: boolean;
   actorId: string;
   actorName: string;
@@ -257,7 +257,10 @@ function parseReactionInbox(raw: unknown): ReactionInboxJob | undefined {
     typeof r.excerpt !== "string" ||
     typeof r.lastAt !== "string" ||
     !isStringArray(r.recipientIds) ||
-    (r.kind !== "client" && r.kind !== "direct" && r.kind !== "project")
+    (r.kind !== "client" &&
+      r.kind !== "direct" &&
+      r.kind !== "group" &&
+      r.kind !== "project")
   ) {
     return undefined;
   }

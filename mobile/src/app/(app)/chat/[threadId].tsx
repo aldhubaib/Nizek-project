@@ -60,7 +60,9 @@ const rowKeyOf = (it: ListItem) => (it.type === "message" ? it.rowKey : it.key);
 
 function dayLabel(item: ListItem): string {
   if (item.type === "day") return item.label;
-  if (item.type === "message" || item.type === "card") return formatDayChip(item.message.createdAt);
+  if (item.type === "message" || item.type === "card" || item.type === "activity") {
+    return formatDayChip(item.message.createdAt);
+  }
   if (item.type === "pending") return formatDayChip(item.item.createdAt);
   return "";
 }
@@ -551,6 +553,14 @@ export default function ChatScreen() {
             <View style={styles.chipRow}>
               <View style={styles.dateBadge}>
                 <Text style={styles.chipText}>{item.label}</Text>
+              </View>
+            </View>
+          );
+        case "activity":
+          return (
+            <View style={styles.chipRow}>
+              <View style={styles.dateBadge}>
+                <Text style={styles.chipText}>{item.message.body}</Text>
               </View>
             </View>
           );

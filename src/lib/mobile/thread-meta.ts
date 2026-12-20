@@ -23,6 +23,7 @@ import {
   canReadAnnouncements,
   getOrCreateAnnouncementsConversation,
 } from "@/lib/announcements";
+import { canManageGroupChat, GROUP_CONVERSATION_KIND } from "@/lib/group-chat";
 
 const CONTRACT_SELECT = {
   id: true,
@@ -82,6 +83,9 @@ export type MobileThreadMeta = {
   /** Announcements for non-admins: may reply to a post, not start one. */
   replyOnly: boolean;
   isClientRoom: boolean;
+  /** Standalone group chat fields. */
+  archivedAt?: string | null;
+  canManageGroup?: boolean;
 };
 
 export async function resolveMobileThreadMeta(threadId: string): Promise<MobileThreadMeta> {
@@ -404,15 +408,33 @@ async function loadMobileThreadMeta(
     };
   }
 
-  const isGroup = convo.isGroup || others.length > 1;
+  const isStandaloneGroup = convo.kind === GROUP_CONVERSATION_KIND;
+  const isGroup = isStandaloneGroup || convo.isGroup || others.length > 1;
   return {
     ...base,
     kind: isGroup ? "group" : "direct",
     title:
       convo.title ??
       (others.map((m) => m.name ?? m.email).join(", ") || "Direct message"),
-    subtitle: isGroup ? `${convo.participants.length} members` : "Direct message",
-    avatarUrl: isGroup ? null : (others[0]?.imageUrl ?? null),
+    subtitle: isStandaloneGroup
+      ? convo.archivedAt
+        ? "Group chat (archived)"
+        : `${convo.participants.length} members`
+      : isGroup
+        ? `${convo.participants.length} members`
+        : "Direct message",
+    avatarUrl: isStandaloneGroup
+      ? (convo.avatarUrl ?? null)
+      : isGroup
+        ? null
+        : (others[0]?.imageUrl ?? null),
+    inactive: isStandaloneGroup ? Boolean(convo.archivedAt) : false,
+    ...(isStandaloneGroup
+      ? {
+          archivedAt: convo.archivedAt ? convo.archivedAt.toISOString() : null,
+          canManageGroup: canManageGroupChat(user),
+        }
+      : {}),
     mentionables: others
       .map((m) => ({ id: m.id, name: m.name ?? m.email }))
       .sort((a, b) => a.name.localeCompare(b.name)),

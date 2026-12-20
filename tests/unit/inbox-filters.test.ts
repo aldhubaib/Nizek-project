@@ -38,6 +38,7 @@ describe("threadNeedsAttention", () => {
 
 describe("matchesInboxFilter", () => {
   const project = makeThread({ kind: "project" });
+  const group = makeThread({ kind: "group" });
   const client = makeThread({ kind: "client" });
   const dm = makeThread({ kind: "direct", oneToOne: true });
   const taskComment = makeThread({ kind: "direct" });
@@ -59,6 +60,8 @@ describe("matchesInboxFilter", () => {
   it("matches each category strictly", () => {
     expect(matchesInboxFilter(project, "project")).toBe(true);
     expect(matchesInboxFilter(project, "client")).toBe(false);
+    expect(matchesInboxFilter(group, "group")).toBe(true);
+    expect(matchesInboxFilter(group, "direct")).toBe(false);
     expect(matchesInboxFilter(client, "client")).toBe(true);
     expect(matchesInboxFilter(dm, "direct")).toBe(true);
     expect(matchesInboxFilter(announcements, "all")).toBe(true);
@@ -72,6 +75,7 @@ describe("countUnreadChats & buildInboxChips", () => {
       makeThread({ kind: "project", unread: 5 }),
       makeThread({ kind: "project", unread: 0, markedUnread: true }),
       makeThread({ kind: "project", unread: 0 }),
+      makeThread({ kind: "group", unread: 1 }),
       makeThread({ kind: "client", unread: 2 }),
       makeThread({ kind: "direct", oneToOne: true, unread: 4 }),
       makeThread({ kind: "direct", unread: 3 }), // task comment: stays out of DMs
@@ -82,6 +86,7 @@ describe("countUnreadChats & buildInboxChips", () => {
     expect(buildInboxChips(threads)).toEqual([
       { id: "all", label: "All" },
       { id: "project", label: "Projects", count: 2 },
+      { id: "group", label: "Groups", count: 1 },
       { id: "client", label: "Clients", count: 1 },
       { id: "direct", label: "DMs", count: 1 },
     ]);
@@ -90,6 +95,7 @@ describe("countUnreadChats & buildInboxChips", () => {
   it("omits zero counts on chips", () => {
     const threads: InboxFilterableThread[] = [
       makeThread({ kind: "project", unread: 0 }),
+      makeThread({ kind: "group", unread: 0 }),
       makeThread({ kind: "client", unread: 0 }),
       makeThread({ kind: "direct", oneToOne: true, unread: 0 }),
     ];
@@ -97,6 +103,7 @@ describe("countUnreadChats & buildInboxChips", () => {
     expect(buildInboxChips(threads)).toEqual([
       { id: "all", label: "All" },
       { id: "project", label: "Projects", count: undefined },
+      { id: "group", label: "Groups", count: undefined },
       { id: "client", label: "Clients", count: undefined },
       { id: "direct", label: "DMs", count: undefined },
     ]);

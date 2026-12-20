@@ -15,7 +15,7 @@ export type Me = {
   realtime: { wsUrl: string | null };
 };
 
-export type InboxThreadKind = "project" | "direct" | "client" | "announcements";
+export type InboxThreadKind = "project" | "direct" | "group" | "client" | "announcements";
 
 export type InboxThread = {
   id: string; // project-<id> | conv-<id>
@@ -115,6 +115,28 @@ export type ThreadMeta = {
   isClientRoom: boolean;
   /** Resolved notification level for this viewer. */
   notifications?: "all" | "mentions" | "none";
+  /** Standalone group chat fields. */
+  archivedAt?: string | null;
+  canManageGroup?: boolean;
+};
+
+export type GroupChatPerson = {
+  id: string;
+  name: string | null;
+  email: string;
+  imageUrl: string | null;
+  systemRole: string;
+};
+
+export type GroupChatDetails = {
+  id: string;
+  threadId: string;
+  title: string;
+  avatarUrl: string | null;
+  archivedAt: string | null;
+  canManage: boolean;
+  members: GroupChatPerson[];
+  addableStaff: GroupChatPerson[];
 };
 
 export type Attachment = {

@@ -4,6 +4,7 @@ import { notifyUnauthorized, sessionCookie } from "./auth-client";
 import type {
   AttachmentInput,
   FileSearchHit,
+  GroupChatDetails,
   ImportantMessage,
   InboxResponse,
   LinkPreview,
@@ -185,6 +186,36 @@ export const api = {
   people: () => request<{ people: Person[] }>("/api/mobile/people"),
   openDm: (memberId: string) =>
     request<{ threadId: string }>("/api/mobile/dm", { method: "POST", body: { memberId } }),
+  createGroup: (body: { title: string; memberIds: string[]; avatarUrl?: string | null }) =>
+    request<{
+      threadId: string;
+      conversationId: string;
+      title: string;
+      avatarUrl: string | null;
+      memberIds: string[];
+    }>("/api/mobile/groups", { method: "POST", body }),
+  groupDetails: (conversationId: string) =>
+    request<GroupChatDetails>(`/api/mobile/groups/${enc(conversationId)}`),
+  updateGroup: (conversationId: string, body: { title?: string; avatarUrl?: string | null }) =>
+    request<{ title: string; avatarUrl: string | null }>(
+      `/api/mobile/groups/${enc(conversationId)}`,
+      { method: "PATCH", body },
+    ),
+  addGroupMembers: (conversationId: string, memberIds: string[]) =>
+    request<{ addedCount: number }>(`/api/mobile/groups/${enc(conversationId)}/members`, {
+      method: "POST",
+      body: { memberIds },
+    }),
+  removeGroupMember: (conversationId: string, userId: string) =>
+    request<{ removed: boolean }>(
+      `/api/mobile/groups/${enc(conversationId)}/members/${enc(userId)}`,
+      { method: "DELETE" },
+    ),
+  setGroupArchived: (conversationId: string, archived: boolean) =>
+    request<{ archivedAt: string | null }>(`/api/mobile/groups/${enc(conversationId)}/archive`, {
+      method: "POST",
+      body: { archived },
+    }),
   /** One-time URL that signs the in-app browser in as this person. */
   panelHandoff: (path: string) =>
     request<{ url: string }>("/api/mobile/panel-handoff", { method: "POST", body: { path } }),

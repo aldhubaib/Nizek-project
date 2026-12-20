@@ -1,6 +1,6 @@
 import type { InboxThread } from "@/actions/messages";
 
-export type InboxFilterId = "all" | "project" | "client" | "direct";
+export type InboxFilterId = "all" | "project" | "group" | "client" | "direct";
 
 export type InboxFilterChip = {
   id: InboxFilterId;
@@ -42,7 +42,7 @@ export function countUnreadChats(
   return count > 0 ? count : undefined;
 }
 
-/** Filter chips mirroring the mobile inbox: All, Projects, Clients, DMs. */
+/** Filter chips mirroring the mobile inbox: All, Projects, Groups, Clients, DMs. */
 export function buildInboxChips(
   threads: readonly InboxFilterableThread[],
 ): InboxFilterChip[] {
@@ -52,6 +52,11 @@ export function buildInboxChips(
       id: "project",
       label: "Projects",
       count: countUnreadChats(threads, (t) => t.kind === "project"),
+    },
+    {
+      id: "group",
+      label: "Groups",
+      count: countUnreadChats(threads, (t) => t.kind === "group"),
     },
     {
       id: "client",
@@ -73,6 +78,7 @@ export function matchesInboxFilter(
 ): boolean {
   if (thread.noteComment) return false;
   if (filter === "project") return thread.kind === "project";
+  if (filter === "group") return thread.kind === "group";
   if (filter === "client") return thread.kind === "client";
   if (filter === "direct") return isDirectMessage(thread);
   return true;

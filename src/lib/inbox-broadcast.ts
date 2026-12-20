@@ -6,7 +6,7 @@ export type InboxPreviewEvent = {
   projectId: string | null;
   taskId: string | null;
   conversationId: string | null;
-  kind?: "client" | "direct" | "project";
+  kind?: "client" | "direct" | "group" | "project";
   /** Who posted. */
   authorId: string;
   lastAuthor: string;
