@@ -471,6 +471,25 @@ export const MessageRow = memo(function MessageRow({
     </div>
   ) : null;
 
+  if (m.kind === "group_activity") {
+    return (
+      <div id={`msg-${m.id}`} className={cn(dimmed && "opacity-30")}>
+        {showDay && (
+          <div className="my-2 flex items-center justify-center">
+            <span className="rounded-full bg-surface px-3 py-1 text-xs font-medium text-muted-foreground">
+              {formatDay(m.createdAt)}
+            </span>
+          </div>
+        )}
+        <div className="my-xs flex justify-center px-app">
+          <span className="rounded-full border border-border/50 bg-surface/50 px-m py-xs text-center text-xs text-muted-foreground">
+            {m.body}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   if (isCard) {
     const authorLabel = chatPostAuthorLabel(m.authorId, m.authorName);
     return (

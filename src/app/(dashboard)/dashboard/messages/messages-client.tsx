@@ -11,6 +11,7 @@ import {
   Star,
   PenSquare,
   MoreVertical,
+  Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,12 +43,13 @@ import {
   ThreadRow,
 } from "./inbox-rows";
 
-type InboxTab = "all" | "direct" | "project" | "client" | "important";
-type InboxGroupId = "project" | "direct" | "client" | "inactive";
+type InboxTab = "all" | "direct" | "group" | "project" | "client" | "important";
+type InboxGroupId = "project" | "group" | "direct" | "client" | "inactive";
 
 const INBOX_TABS: OverflowTabItem<InboxTab>[] = [
   { id: "all", label: "Chats" },
   { id: "project", label: "Projects" },
+  { id: "group", label: "Groups" },
   { id: "direct", label: "Direct" },
   { id: "client", label: "Clients" },
   { id: "important", label: "Important" },
@@ -86,9 +88,11 @@ export function MessagesMain({ children }: { children: React.ReactNode }) {
 export function ThreadSidebar({
   threads,
   isClient = false,
+  isSystemAdmin = false,
 }: {
   threads: InboxThread[];
   isClient?: boolean;
+  isSystemAdmin?: boolean;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -100,6 +104,7 @@ export function ThreadSidebar({
   const [signOutOpen, setSignOutOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<InboxGroupId, boolean>>({
     project: true,
+    group: true,
     direct: true,
     client: true,
     inactive: false,
@@ -270,8 +275,10 @@ export function ThreadSidebar({
     function onThreadCreated(e: Event) {
       const d = (e as CustomEvent).detail as {
         threadId: string;
+        kind?: "direct" | "group";
         name: string;
         subtitle: string;
+        logoUrl?: string | null;
         peerImageUrl: string | null;
         peerMemberIds: string[];
       } | null;
@@ -283,14 +290,16 @@ export function ThreadSidebar({
           .map((w) => w[0])
           .join("")
           .slice(0, 2);
+        const kind = d.kind === "group" ? "group" : "direct";
         const thread: InboxThread = {
           id: d.threadId,
-          kind: "direct",
+          kind,
+          ...(kind === "direct" ? { oneToOne: true } : {}),
           name: d.name,
           subtitle: d.subtitle,
           projectId: null,
           conversationId: d.threadId.replace("conv-", ""),
-          logoUrl: null,
+          logoUrl: d.logoUrl ?? null,
           peerImageUrl: d.peerImageUrl,
           peerMemberIds: d.peerMemberIds,
           lastMessage: "",
@@ -397,6 +406,10 @@ export function ThreadSidebar({
   const groupChats = tab === "all" && !isClient;
   const projectRows = useMemo(
     () => rows.filter((t) => t.kind === "project"),
+    [rows],
+  );
+  const groupRows = useMemo(
+    () => rows.filter((t) => t.kind === "group"),
     [rows],
   );
   const directRows = useMemo(
@@ -608,6 +621,17 @@ export function ThreadSidebar({
               typingLabels={typingLabels}
             />
             <ThreadGroup
+              label="Groups"
+              icon={Users}
+              threads={groupRows}
+              open={openGroups.group}
+              onToggle={() => toggleGroup("group")}
+              pathname={pathname}
+              online={online}
+              currentMemberId={currentMemberId}
+              typingLabels={typingLabels}
+            />
+            <ThreadGroup
               label="Direct"
               icon={MessageSquare}
               threads={directRows}
@@ -664,7 +688,11 @@ export function ThreadSidebar({
         )}
       </ul>
       {!isClient && (
-        <NewMessageDialog open={composeOpen} onOpenChange={setComposeOpen} />
+        <NewMessageDialog
+          open={composeOpen}
+          onOpenChange={setComposeOpen}
+          isSystemAdmin={isSystemAdmin}
+        />
       )}
       {isClient && (
         <>

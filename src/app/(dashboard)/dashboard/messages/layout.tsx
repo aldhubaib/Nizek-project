@@ -26,12 +26,17 @@ async function MessagesLayoutInner({
 }) {
   const [user, threads] = await Promise.all([requireUser(), getInboxThreads()]);
   const isClient = isClientUser(user);
+  const isSystemAdmin = user.systemRole === "ADMIN";
 
   // Normal page inside the dashboard shell (app sidebar stays visible). The
   // shell hides its mobile header on inbox routes, so full height everywhere.
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden text-foreground">
-      <ThreadSidebar threads={threads} isClient={isClient} />
+      <ThreadSidebar
+        threads={threads}
+        isClient={isClient}
+        isSystemAdmin={isSystemAdmin}
+      />
       <MessagesMain>{children}</MessagesMain>
     </div>
   );

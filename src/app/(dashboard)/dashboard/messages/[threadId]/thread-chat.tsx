@@ -79,6 +79,7 @@ import {
   type PeerReads,
 } from "@/lib/read-receipts";
 import { ClientChatPeopleManager } from "@/components/messages/client-chat-people";
+import { GroupChatInfoPanel } from "@/components/messages/group-chat-info";
 import { ClientIssueSlideOver } from "@/components/messages/client-issue-slide-over";
 import { canDeleteForEveryone } from "@/lib/message-delete";
 import {
@@ -236,6 +237,7 @@ export function ThreadChat({
   lastReadAt: initialLastReadAt = null,
   unreadCount: initialUnreadCount = 0,
   isClientRoom = false,
+  isStandaloneGroup = false,
   isClientUser: clientUser = false,
   showInboxBack = true,
   focusMessageId,
@@ -269,6 +271,8 @@ export function ThreadChat({
   unreadCount?: number;
   /** Isolated client-facing room — shows curated people manager. */
   isClientRoom?: boolean;
+  /** Standalone admin-managed staff group chat. */
+  isStandaloneGroup?: boolean;
   /** Viewing as a CLIENT user — hide staff inbox chrome. */
   isClientUser?: boolean;
   /** Mobile back-to-list. Hidden when a client has only one chat. */
@@ -378,7 +382,7 @@ export function ThreadChat({
   const showCounter = draft.length >= MESSAGE_COUNTER_FROM;
   // Other people in the thread; groups show "Seen by …" instead of a bare tick.
   const peerCount = peerMemberIds.length || Object.keys(peerReads).length;
-  const isGroupThread = peerCount > 1;
+  const isGroupThread = isStandaloneGroup || peerCount > 1;
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   /** Mobile WhatsApp-style selection — replaces the thread header with actions. */
@@ -1776,6 +1780,12 @@ export function ThreadChat({
                 <span className="flex-1">People</span>
               </DropdownMenuItem>
             ) : null}
+            {isStandaloneGroup && target.conversationId ? (
+              <DropdownMenuItem onClick={() => openThreadPanel("people")}>
+                <Users className="h-4 w-4" />
+                <span className="flex-1">Group info</span>
+              </DropdownMenuItem>
+            ) : null}
             {clientUser && isClientRoom && target.projectId ? (
               <>
                 <DropdownMenuItem onClick={() => openThreadPanel("project")}>
@@ -2001,7 +2011,9 @@ export function ThreadChat({
           {inactive || readOnly || (replyOnly && !replyTo) ? (
             <div className="flex items-center justify-center gap-2 rounded-2xl border border-dashed border-border/60 bg-surface/30 px-4 py-3 text-center text-s text-muted-foreground">
               {inactive
-                ? "This project is not active. The channel is read-only."
+                ? isStandaloneGroup
+                  ? "This group is archived. It is read-only."
+                  : "This project is not active. The channel is read-only."
                 : readOnly
                   ? "This channel is read-only."
                   : "Only admins post here — react, or reply to an announcement."}
@@ -2628,6 +2640,15 @@ export function ThreadChat({
               projectName={projectName ?? title}
             />
           </div>
+        </NoteSlideOver>
+      )}
+
+      {peopleOpen && isStandaloneGroup && target.conversationId && (
+        <NoteSlideOver title="Group info" onClose={closeThreadPanels}>
+          <GroupChatInfoPanel
+            conversationId={target.conversationId}
+            currentMemberId={currentMemberId}
+          />
         </NoteSlideOver>
       )}
 

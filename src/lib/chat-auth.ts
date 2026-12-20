@@ -50,7 +50,12 @@ const DENIED: ThreadAccessResult = {
 export type ThreadAccessDeps = {
   findConversation: (
     conversationId: string,
-  ) => Promise<{ id: string; kind: string; projectId: string | null } | null>;
+  ) => Promise<{
+    id: string;
+    kind: string;
+    projectId: string | null;
+    archivedAt?: Date | null;
+  } | null>;
   isConversationParticipant: (
     conversationId: string,
     userId: string,
@@ -67,7 +72,7 @@ const defaultDeps: ThreadAccessDeps = {
   findConversation: (conversationId) =>
     prisma.conversation.findUnique({
       where: { id: conversationId },
-      select: { id: true, kind: true, projectId: true },
+      select: { id: true, kind: true, projectId: true, archivedAt: true },
     }),
   isConversationParticipant: async (conversationId, userId) => {
     const part = await prisma.conversationParticipant.findFirst({
@@ -146,7 +151,7 @@ export async function resolveThreadAccess(
     if (!isParticipant) return DENIED;
     return {
       allowed: true,
-      canPost: true,
+      canPost: !convo.archivedAt,
       isClientRoom: false,
       channel: conversationChannel(conversationId),
       projectId: convo.projectId,

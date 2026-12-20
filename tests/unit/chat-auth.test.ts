@@ -74,6 +74,30 @@ describe("resolveThreadAccess", () => {
     expect(res.allowed).toBe(false);
   });
 
+  it("allows group participants to read archived groups but blocks posting", async () => {
+    const deps = makeDeps({
+      findConversation: async () => ({
+        id: "grp-1",
+        kind: "group",
+        projectId: null,
+        archivedAt: new Date("2026-12-20T00:00:00.000Z"),
+      }),
+      isConversationParticipant: async () => true,
+    });
+
+    const staffRes = await resolveThreadAccess(staff, { conversationId: "grp-1" }, deps);
+    expect(staffRes).toEqual({
+      allowed: true,
+      canPost: false,
+      isClientRoom: false,
+      channel: "conv:grp-1",
+      projectId: null,
+    });
+
+    const clientRes = await resolveThreadAccess(client, { conversationId: "grp-1" }, deps);
+    expect(clientRes.allowed).toBe(false);
+  });
+
   it("respects client room read vs post permissions", async () => {
     const deps = makeDeps({
       findConversation: async () => ({ id: "cr-1", kind: "client", projectId: "proj-1" }),

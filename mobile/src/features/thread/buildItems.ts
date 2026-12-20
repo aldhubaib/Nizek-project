@@ -18,6 +18,7 @@ export type ListItem =
       receipt: ReceiptState | null;
     }
   | { type: "card"; key: string; message: Message }
+  | { type: "activity"; key: string; message: Message }
   | { type: "pending"; key: string; item: OutboxItem; tail: boolean }
   | { type: "day"; key: string; label: string }
   | { type: "unread"; key: string; count: number };
@@ -54,6 +55,12 @@ export function buildItems(input: {
       rows.push({ type: "unread", key: "unread-marker", count: unreadMarker.count });
     }
 
+    if (m.kind === "group_activity") {
+      rows.push({ type: "activity", key: m.id, message: m });
+      prev = m;
+      continue;
+    }
+
     // Same test as the panel's `isCardMessage`: bot/system kinds, plus a plain
     // message that posts proof-of-work videos on a task.
     if (isCardMessage(m)) {
@@ -65,6 +72,7 @@ export function buildItems(input: {
     const outgoing = m.authorId === memberId;
     const newRun =
       !prev ||
+      prev.kind === "group_activity" ||
       isCardMessage(prev) ||
       prev.authorId !== m.authorId ||
       !sameDay(prev.createdAt, m.createdAt) ||

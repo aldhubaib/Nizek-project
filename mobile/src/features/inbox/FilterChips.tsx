@@ -3,7 +3,7 @@ import { GlassView } from "expo-glass-effect";
 import { liquidGlass } from "@/components/liquid-glass";
 import { colors, radius, space, type } from "@/theme";
 
-export type InboxFilter = "all" | "projects" | "direct" | "clients";
+export type InboxFilter = "all" | "projects" | "groups" | "direct" | "clients";
 
 export type ChipDef = { id: InboxFilter; label: string; count?: number };
 
