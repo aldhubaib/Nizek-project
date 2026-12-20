@@ -28,6 +28,7 @@ import {
   canReadAnnouncements,
   getOrCreateAnnouncementsConversation,
 } from "@/lib/announcements";
+import { GROUP_CONVERSATION_KIND } from "@/lib/group-chat";
 import { ThreadChat, type ThreadTarget } from "./thread-chat";
 
 const CONTRACT_SELECT = {
@@ -68,6 +69,7 @@ export default async function ThreadPage({
   // Announcements: everyone reads and reacts, but only admins start a thread.
   let replyOnly = false;
   let isClientRoom = false;
+  let isStandaloneGroup = false;
 
   let canCreateTask = false;
   let allowedTaskTypes: string[] = [];
@@ -278,12 +280,20 @@ export default async function ThreadPage({
       channel = conversationChannel(convo.id);
       presenceChannel = globalPresenceChannel();
       if (!convo.noteCommentThread && !convo.taskHighlightThread) {
+        isStandaloneGroup = convo.kind === GROUP_CONVERSATION_KIND;
         title =
           convo.title ??
           (others.map((m) => m.name ?? m.email).join(", ") || "Direct message");
-        subtitle = convo.isGroup
-          ? `${convo.participants.length} members`
-          : "Direct message";
+        if (isStandaloneGroup) {
+          inactive = Boolean(convo.archivedAt);
+          subtitle = convo.archivedAt
+            ? "Group chat (archived)"
+            : `${convo.participants.length} members`;
+        } else {
+          subtitle = convo.isGroup
+            ? `${convo.participants.length} members`
+            : "Direct message";
+        }
       }
 
       for (const p of convo.participants) {
@@ -363,6 +373,7 @@ export default async function ThreadPage({
       lastReadAt={page.lastReadAt}
       unreadCount={page.unreadCount}
       isClientRoom={isClientRoom}
+      isStandaloneGroup={isStandaloneGroup}
       isClientUser={client}
       showInboxBack={!client || clientThreadCount > 1}
       focusMessageId={focusMessageId}

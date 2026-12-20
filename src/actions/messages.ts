@@ -111,6 +111,7 @@ import {
   canReadAnnouncements,
   getOrCreateAnnouncementsConversation,
 } from "@/lib/announcements";
+import { GROUP_ACTIVITY_KIND, GROUP_CONVERSATION_KIND } from "@/lib/group-chat";
 
 const CONTRACT_SELECT = {
   id: true,
@@ -1246,6 +1247,7 @@ export async function sendMessage(
     let taskNumber = 0;
     let projectName = "";
     let projectLogoUrl: string | null = null;
+    let groupAvatarUrl: string | null = null;
     /** Group-conversation name for notification titles; "" for 1:1 DMs. */
     let groupName = "";
     let participantIds: string[] = [];
@@ -1264,6 +1266,8 @@ export async function sendMessage(
           kind: true,
           isGroup: true,
           title: true,
+          avatarUrl: true,
+          archivedAt: true,
           projectId: true,
           participants: { select: { memberId: true } },
           project: { select: { name: true, logoUrl: true, clientChatEnabled: true } },
@@ -1321,8 +1325,14 @@ export async function sendMessage(
           (p) => p.memberId === user.id,
         );
         if (!isParticipant) throw new Error("Conversation not found");
+        if (convoMeta.archivedAt) {
+          throw new Error("This group chat is archived");
+        }
         participantIds = convoMeta.participants.map((p) => p.memberId);
-        if (convoMeta.isGroup) groupName = convoMeta.title || "Group chat";
+        if (convoMeta.isGroup) {
+          groupName = convoMeta.title || "Group chat";
+          groupAvatarUrl = convoMeta.avatarUrl ?? null;
+        }
         taskId = null;
         projectId = null;
 
@@ -1721,7 +1731,7 @@ export async function sendMessage(
         (isClientRoom
           ? (projectLogoUrl ?? message.author.imageUrl)
           : conversationId
-            ? message.author.imageUrl
+            ? (groupAvatarUrl ?? message.author.imageUrl)
             : (projectLogoUrl ?? message.author.imageUrl)) ?? undefined;
 
       const uniqueRecipients = [...new Set(recipients)];
@@ -2191,6 +2201,7 @@ async function reactionInboxJob(
 
   let oneToOne = false;
   let clientRoom = false;
+  let isStandaloneGroup = false;
   let recipientIds: string[] = [];
   if (message.conversationId) {
     const convo = await tx.conversation.findUnique({
@@ -2206,6 +2217,7 @@ async function reactionInboxJob(
     });
     if (!convo) return null;
     clientRoom = convo.kind === CLIENT_CONVERSATION_KIND;
+    isStandaloneGroup = convo.kind === GROUP_CONVERSATION_KIND;
     oneToOne =
       convo.kind === "direct" &&
       !convo.isGroup &&
@@ -2262,9 +2274,11 @@ async function reactionInboxJob(
     : `project-${message.projectId}`;
   const kind: ReactionInboxJob["kind"] = clientRoom
     ? "client"
-    : message.conversationId
-      ? "direct"
-      : "project";
+    : isStandaloneGroup
+      ? "group"
+      : message.conversationId
+        ? "direct"
+        : "project";
   const base = {
     threadId,
     projectId: message.projectId,
@@ -2511,7 +2525,7 @@ async function assertCanReadMessage(
 
 export type InboxThread = {
   id: string; // project-<id> | conv-<id>
-  kind: "project" | "direct" | "client" | "announcements";
+  kind: "project" | "direct" | "group" | "client" | "announcements";
   /** A 1:1 direct message. Search lists these under People, not Chats. */
   oneToOne?: boolean;
   name: string;
@@ -2683,7 +2697,13 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
     );
   }
 
-  const [projects, clientConversations, noteCommentConversations, dmConversations] = await Promise.all([
+  const [
+    projects,
+    clientConversations,
+    noteCommentConversations,
+    dmConversations,
+    groupConversations,
+  ] = await Promise.all([
     prisma.project.findMany({
       // Membership only — system admins still manage every project from
       // /projects, but chat is the rooms they actually belong to.
@@ -2810,6 +2830,31 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
           select: {
             memberId: true,
             member: { select: { name: true, email: true, imageUrl: true } },
+          },
+        },
+      },
+    }),
+    prisma.conversation.findMany({
+      where: {
+        kind: GROUP_CONVERSATION_KIND,
+        projectId: null,
+        participants: { some: { memberId: user.id } },
+      },
+      orderBy: { updatedAt: "desc" },
+      take: 100,
+      include: {
+        messages: {
+          where: { deletedAt: null, hides: { none: { userId: user.id } } },
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          include: {
+            author: { select: { id: true, name: true, email: true } },
+            attachments: LAST_MESSAGE_ATTACHMENT_SELECT,
+          },
+        },
+        participants: {
+          select: {
+            memberId: true,
           },
         },
       },
@@ -2950,12 +2995,41 @@ export async function getInboxThreads(): Promise<InboxThread[]> {
     };
   });
 
+  const groupThreads: InboxThread[] = groupConversations.map((c) => {
+    const last = c.messages[0];
+    const name = c.title?.trim() || "Group chat";
+    const isActivity = last?.kind === GROUP_ACTIVITY_KIND;
+    return {
+      id: `conv-${c.id}`,
+      kind: "group" as const,
+      name,
+      subtitle: c.archivedAt
+        ? "Group chat (archived)"
+        : `${c.participants.length} members`,
+      projectId: null,
+      conversationId: c.id,
+      logoUrl: c.avatarUrl ?? null,
+      peerImageUrl: null,
+      peerMemberIds: c.participants
+        .map((p) => p.memberId)
+        .filter((id) => id !== user.id),
+      lastMessage: last ? inboxPreview(last.body, last.attachments) : "",
+      lastAuthor: last && !isActivity ? (last.author.name ?? last.author.email) : "",
+      lastAt: last ? last.createdAt.toISOString() : c.createdAt.toISOString(),
+      unread: unreadMap.get(`conv-${c.id}`) ?? 0,
+      avatar: generateColor(name),
+      initials: name.charAt(0).toUpperCase(),
+      inactive: Boolean(c.archivedAt),
+    };
+  });
+
   const noteConvIds = new Set(noteCommentConversations.map((c) => c.id));
   const uniqueDmThreads = dmThreads.filter((t) => !noteConvIds.has(t.conversationId!));
 
   const overlaid = await withReactionActivity(user.id, [
     await buildAnnouncementsThread(user.id, unreadMap),
     ...projectThreads,
+    ...groupThreads,
     ...clientThreads,
     ...noteCommentThreads,
     ...uniqueDmThreads,
@@ -3015,7 +3089,7 @@ export async function getInboxChangesSince(sinceIso: string): Promise<InboxChang
         { conversationId: ANNOUNCEMENTS_CONVERSATION_ID },
       ];
 
-  const [message, cursor, joined] = await Promise.all([
+  const [message, cursor, joined, groupUpdated] = await Promise.all([
     prisma.message.findFirst({
       where: { updatedAt: { gt: since }, OR: visible },
       select: { id: true },
@@ -3028,8 +3102,20 @@ export async function getInboxChangesSince(sinceIso: string): Promise<InboxChang
       where: { memberId: user.id, createdAt: { gt: since } },
       select: { id: true },
     }),
+    isClientUser(user)
+      ? Promise.resolve(null)
+      : prisma.conversation.findFirst({
+          where: {
+            kind: GROUP_CONVERSATION_KIND,
+            updatedAt: { gt: since },
+            participants: { some: { memberId: user.id } },
+          },
+          select: { id: true },
+        }),
   ]);
-  if (!message && !cursor && !joined) return { serverTime, threads: null };
+  if (!message && !cursor && !joined && !groupUpdated) {
+    return { serverTime, threads: null };
+  }
   return { serverTime, threads: await getInboxThreads() };
 }
 

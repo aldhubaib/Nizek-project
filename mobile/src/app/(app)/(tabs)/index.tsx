@@ -10,6 +10,7 @@ import { ChatRow } from "@/features/inbox/ChatRow";
 import { ChatPeek } from "@/features/inbox/ChatPeek";
 import { FilterChips, type ChipDef, type InboxFilter } from "@/features/inbox/FilterChips";
 import { NewDmSheet } from "@/features/inbox/NewDmSheet";
+import { NewGroupSheet } from "@/features/inbox/NewGroupSheet";
 import { SearchField } from "@/components/SearchField";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { useIsClient, useMe } from "@/features/session/me";
@@ -27,12 +28,17 @@ export default function ChatsScreen() {
   const [swipedId, setSwipedId] = useState<string | null>(null);
   const [peek, setPeek] = useState<InboxThread | null>(null);
   const [newDmOpen, setNewDmOpen] = useState(false);
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const isSystemAdmin = me.user.systemRole === "ADMIN";
 
   const chips = useMemo<ChipDef[]>(() => {
     const list: ChipDef[] = [{ id: "all", label: "All" }];
     if (!isClient) {
       if (threads.some((t) => t.kind === "project")) {
         list.push({ id: "projects", label: "Projects", count: unreadChats(threads, (t) => t.kind === "project") });
+      }
+      if (threads.some((t) => t.kind === "group")) {
+        list.push({ id: "groups", label: "Groups", count: unreadChats(threads, (t) => t.kind === "group") });
       }
       if (threads.some((t) => t.kind === "client")) {
         list.push({ id: "clients", label: "Clients", count: unreadChats(threads, (t) => t.kind === "client") });
@@ -47,6 +53,7 @@ export default function ChatsScreen() {
   const visible = useMemo(() => {
     return threads.filter((t) => {
       if (filter === "projects" && t.kind !== "project") return false;
+      if (filter === "groups" && t.kind !== "group") return false;
       if (filter === "direct" && !isDirectMessage(t)) return false;
       if (filter === "clients" && t.kind !== "client") return false;
       return true;
@@ -171,7 +178,16 @@ export default function ChatsScreen() {
         initialNumToRender={14}
       />
       {peek ? <ChatPeek thread={peek} memberId={me.user.id} onClose={() => setPeek(null)} /> : null}
-      {!isClient ? <NewDmSheet visible={newDmOpen} onClose={() => setNewDmOpen(false)} /> : null}
+      {!isClient ? (
+        <NewDmSheet
+          visible={newDmOpen}
+          onClose={() => setNewDmOpen(false)}
+          onCreateGroup={isSystemAdmin ? () => setNewGroupOpen(true) : undefined}
+        />
+      ) : null}
+      {isSystemAdmin ? (
+        <NewGroupSheet visible={newGroupOpen} onClose={() => setNewGroupOpen(false)} />
+      ) : null}
     </View>
   );
 }

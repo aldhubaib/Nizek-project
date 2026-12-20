@@ -12,6 +12,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { Image } from "expo-image";
+import * as ImagePicker from "expo-image-picker";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -21,7 +22,7 @@ import { Avatar } from "@/components/Avatar";
 import { ClientChip } from "@/components/ClientChip";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { liquidGlass } from "@/components/liquid-glass";
-import { api } from "@/lib/api";
+import { api, uploadFile } from "@/lib/api";
 import { formatBytes, formatInboxTime } from "@/lib/format";
 import { openUrl } from "@/lib/panel-links";
 import type {
@@ -39,6 +40,7 @@ import { INBOX_QUERY_KEY } from "@/features/inbox/useInbox";
 import { previewAttachment } from "@/features/share/export";
 import { useIsClient, useMe } from "@/features/session/me";
 import { MediaViewer, type MediaOpen } from "@/features/thread/MediaViewer";
+import { AddGroupMembersSheet, RenameGroupSheet } from "@/features/thread/GroupManageSheets";
 import { useVoiceBarInset } from "@/features/voice/VoiceMiniPlayer";
 import { avatarSize, colors, memberColor, radius, space, type } from "@/theme";
 
@@ -83,7 +85,8 @@ type InfoRow =
   | { key: string; kind: "fold"; label: string; onPress: () => void }
   | { key: string; kind: "more" }
   | { key: string; kind: "notify" }
-  | { key: string; kind: "star"; message: ImportantMessage };
+  | { key: string; kind: "star"; message: ImportantMessage }
+  | { key: string; kind: "group-archive" };
 
 export default function ChatInfoScreen() {
   const { threadId: raw } = useLocalSearchParams<{ threadId: string }>();
@@ -99,6 +102,9 @@ export default function ChatInfoScreen() {
 
   const [viewer, setViewer] = useState<MediaOpen | null>(null);
   const [openingDm, setOpeningDm] = useState<string | null>(null);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [addMembersOpen, setAddMembersOpen] = useState(false);
+  const [groupBusy, setGroupBusy] = useState(false);
   const [notifyOverride, setNotifyOverride] = useState<{ threadId: string; level: NotifyLevel } | null>(null);
   const [tab, setTab] = useState<SharedTab>("media");
   const [fold, setFold] = useState({ id: "", members: false, shared: false, starred: false });
@@ -163,20 +169,198 @@ export default function ChatInfoScreen() {
 
   const activeQuery = tab === "media" ? mediaQuery : tab === "docs" ? docsQuery : linksQuery;
 
-  const openMember = useCallback(
-    async (member: MemberRow) => {
-      if (isClient || member.isSelf || member.role === "Client" || openingDm) return;
-      setOpeningDm(member.id);
+  const groupConversationId =
+    meta?.kind === "group" && meta.canManageGroup ? (meta.target.conversationId ?? null) : null;
+
+  const refreshGroup = useCallback(() => {
+    if (!threadId) return;
+    void queryClient.invalidateQueries({ queryKey: ["thread-meta", threadId] });
+    void queryClient.invalidateQueries({ queryKey: ["thread", threadId] });
+    void queryClient.invalidateQueries({ queryKey: INBOX_QUERY_KEY });
+    if (groupConversationId) {
+      void queryClient.invalidateQueries({ queryKey: ["group-details", groupConversationId] });
+    }
+  }, [queryClient, threadId, groupConversationId]);
+
+  const handleGroupPhoto = useCallback(() => {
+    if (!groupConversationId || groupBusy) return;
+    const pickAndUpload = async () => {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert(
+          "Photos permission needed",
+          "Allow photo library access in Settings to change the group photo.",
+        );
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
+      });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      setGroupBusy(true);
       try {
-        const { threadId: dmId } = await api.openDm(member.id);
-        router.push({ pathname: "/chat/[threadId]", params: { threadId: dmId } });
+        const uploaded = await uploadFile({
+          uri: asset.uri,
+          name: asset.fileName ?? `group-${Date.now()}.jpg`,
+          mimeType: asset.mimeType ?? "image/jpeg",
+          size: asset.fileSize ?? null,
+        });
+        await api.updateGroup(groupConversationId, { avatarUrl: uploaded.url });
+        refreshGroup();
       } catch (err) {
-        Alert.alert("Couldn't open chat", err instanceof Error ? err.message : "Please try again.");
+        Alert.alert("Couldn't update photo", err instanceof Error ? err.message : "Please try again.");
       } finally {
-        setOpeningDm(null);
+        setGroupBusy(false);
+      }
+    };
+
+    const removePhoto = async () => {
+      setGroupBusy(true);
+      try {
+        await api.updateGroup(groupConversationId, { avatarUrl: null });
+        refreshGroup();
+      } catch (err) {
+        Alert.alert("Couldn't remove photo", err instanceof Error ? err.message : "Please try again.");
+      } finally {
+        setGroupBusy(false);
+      }
+    };
+
+    if (!meta?.avatarUrl) {
+      void pickAndUpload();
+      return;
+    }
+
+    if (Platform.OS === "ios") {
+      ActionSheetIOS.showActionSheetWithOptions(
+        {
+          options: ["Choose new photo", "Remove photo", "Cancel"],
+          destructiveButtonIndex: 1,
+          cancelButtonIndex: 2,
+        },
+        (idx) => {
+          if (idx === 0) void pickAndUpload();
+          else if (idx === 1) void removePhoto();
+        },
+      );
+      return;
+    }
+
+    Alert.alert("Group photo", undefined, [
+      { text: "Choose new photo", onPress: () => void pickAndUpload() },
+      { text: "Remove photo", style: "destructive", onPress: () => void removePhoto() },
+      { text: "Cancel", style: "cancel" },
+    ]);
+  }, [groupConversationId, groupBusy, meta?.avatarUrl, refreshGroup]);
+
+  const removeMember = useCallback(
+    async (member: MemberRow) => {
+      if (!groupConversationId || groupBusy) return;
+      setGroupBusy(true);
+      try {
+        await api.removeGroupMember(groupConversationId, member.id);
+        refreshGroup();
+        if (member.isSelf) {
+          router.replace("/");
+        }
+      } catch (err) {
+        Alert.alert("Couldn't remove member", err instanceof Error ? err.message : "Please try again.");
+      } finally {
+        setGroupBusy(false);
       }
     },
-    [isClient, openingDm, router],
+    [groupConversationId, groupBusy, refreshGroup, router],
+  );
+
+  const toggleGroupArchive = useCallback(() => {
+    if (!groupConversationId || !meta || groupBusy) return;
+    const nextArchived = !meta.inactive;
+    const run = async () => {
+      setGroupBusy(true);
+      try {
+        await api.setGroupArchived(groupConversationId, nextArchived);
+        refreshGroup();
+      } catch (err) {
+        Alert.alert(
+          nextArchived ? "Couldn't archive group" : "Couldn't unarchive group",
+          err instanceof Error ? err.message : "Please try again.",
+        );
+      } finally {
+        setGroupBusy(false);
+      }
+    };
+    Alert.alert(
+      nextArchived ? "Archive group?" : "Unarchive group?",
+      nextArchived
+        ? "This group will become read-only and move to Inactive. Message history is preserved."
+        : "Members will be able to send messages in this group again.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: nextArchived ? "Archive" : "Unarchive",
+          style: nextArchived ? "destructive" : "default",
+          onPress: () => void run(),
+        },
+      ],
+    );
+  }, [groupConversationId, meta, groupBusy, refreshGroup]);
+
+  const openMember = useCallback(
+    async (member: MemberRow) => {
+      const canDm = !isClient && !member.isSelf && member.role !== "Client";
+      const canRemove = Boolean(groupConversationId && members.length > 1);
+      if (!canDm && !canRemove) return;
+
+      const startDm = async () => {
+        if (openingDm) return;
+        setOpeningDm(member.id);
+        try {
+          const { threadId: dmId } = await api.openDm(member.id);
+          router.push({ pathname: "/chat/[threadId]", params: { threadId: dmId } });
+        } catch (err) {
+          Alert.alert("Couldn't open chat", err instanceof Error ? err.message : "Please try again.");
+        } finally {
+          setOpeningDm(null);
+        }
+      };
+
+      if (!canRemove) {
+        await startDm();
+        return;
+      }
+
+      if (Platform.OS === "ios") {
+        const options = canDm
+          ? [`Message ${member.name}`, "Remove from group", "Cancel"]
+          : ["Remove from group", "Cancel"];
+        const destructiveIndex = canDm ? 1 : 0;
+        const cancelIndex = options.length - 1;
+        ActionSheetIOS.showActionSheetWithOptions(
+          {
+            title: member.name,
+            options,
+            destructiveButtonIndex: destructiveIndex,
+            cancelButtonIndex: cancelIndex,
+          },
+          (idx) => {
+            if (canDm && idx === 0) void startDm();
+            else if (idx === destructiveIndex) void removeMember(member);
+          },
+        );
+        return;
+      }
+
+      Alert.alert(member.name, undefined, [
+        ...(canDm ? [{ text: `Message ${member.name}`, onPress: () => void startDm() }] : []),
+        { text: "Remove from group", style: "destructive" as const, onPress: () => void removeMember(member) },
+        { text: "Cancel", style: "cancel" as const },
+      ]);
+    },
+    [isClient, groupConversationId, members.length, openingDm, router, removeMember],
   );
 
   const chooseLevel = useCallback(
@@ -372,8 +556,11 @@ export default function ChatInfoScreen() {
         });
       }
     }
+    if (groupConversationId) {
+      list.push({ key: "group-archive", kind: "group-archive" });
+    }
     return list;
-  }, [meta, members, tab, media, docs, links, activeQuery, starredQuery, open, toggleFold]);
+  }, [meta, members, tab, media, docs, links, activeQuery, starredQuery, open, toggleFold, groupConversationId]);
 
   const goBack = () => {
     if (router.canGoBack()) router.back();
@@ -449,6 +636,37 @@ export default function ChatInfoScreen() {
                     {meta.kind === "client" ? <ClientChip /> : null}
                   </View>
                   {meta.subtitle ? <Text style={styles.heroSub}>{meta.subtitle}</Text> : null}
+                  {groupConversationId ? (
+                    <View style={styles.groupActions}>
+                      <Pressable
+                        onPress={() => setRenameOpen(true)}
+                        disabled={groupBusy}
+                        style={({ pressed }) => [styles.groupActionBtn, pressed && styles.pressed]}
+                        accessibilityRole="button"
+                      >
+                        <Ionicons name="pencil-outline" size={18} color={colors.primary} />
+                        <Text style={styles.groupActionLabel}>Rename</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={handleGroupPhoto}
+                        disabled={groupBusy}
+                        style={({ pressed }) => [styles.groupActionBtn, pressed && styles.pressed]}
+                        accessibilityRole="button"
+                      >
+                        <Ionicons name="camera-outline" size={18} color={colors.primary} />
+                        <Text style={styles.groupActionLabel}>Photo</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => setAddMembersOpen(true)}
+                        disabled={groupBusy}
+                        style={({ pressed }) => [styles.groupActionBtn, pressed && styles.pressed]}
+                        accessibilityRole="button"
+                      >
+                        <Ionicons name="person-add-outline" size={18} color={colors.primary} />
+                        <Text style={styles.groupActionLabel}>Add</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
                 </View>
               );
             case "heading":
@@ -456,13 +674,14 @@ export default function ChatInfoScreen() {
             case "member": {
               const member = item.member;
               const canDm = !isClient && !member.isSelf && member.role !== "Client";
+              const canInteract = canDm || Boolean(groupConversationId && members.length > 1);
               return (
                 <Pressable
                   onPress={() => void openMember(member)}
-                  disabled={!canDm || openingDm != null}
-                  style={({ pressed }) => [styles.memberRow, pressed && canDm && styles.pressed]}
+                  disabled={!canInteract || openingDm != null || groupBusy}
+                  style={({ pressed }) => [styles.memberRow, pressed && canInteract && styles.pressed]}
                   accessibilityRole="button"
-                  accessibilityState={{ disabled: !canDm }}
+                  accessibilityState={{ disabled: !canInteract }}
                   accessibilityLabel={canDm ? `Message ${member.name}` : member.name}
                 >
                   <Avatar uri={member.imageUrl} name={member.name} size={44} color={memberColor(member.id)} />
@@ -632,6 +851,29 @@ export default function ChatInfoScreen() {
                   </Text>
                 </Pressable>
               );
+            case "group-archive":
+              return (
+                <Pressable
+                  onPress={toggleGroupArchive}
+                  disabled={groupBusy}
+                  style={({ pressed }) => [styles.archiveBtn, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                >
+                  <Ionicons
+                    name={meta.inactive ? "refresh-outline" : "archive-outline"}
+                    size={18}
+                    color={meta.inactive ? colors.primary : colors.danger}
+                  />
+                  <Text
+                    style={[
+                      styles.archiveLabel,
+                      meta.inactive ? styles.archiveLabelRestore : styles.archiveLabelDanger,
+                    ]}
+                  >
+                    {meta.inactive ? "Unarchive group" : "Archive group"}
+                  </Text>
+                </Pressable>
+              );
             default:
               return null;
           }
@@ -644,6 +886,23 @@ export default function ChatInfoScreen() {
         memberId={me.user.id}
         onClose={() => setViewer(null)}
       />
+      {groupConversationId ? (
+        <>
+          <RenameGroupSheet
+            visible={renameOpen}
+            conversationId={groupConversationId}
+            initialTitle={meta.title}
+            onClose={() => setRenameOpen(false)}
+            onSaved={refreshGroup}
+          />
+          <AddGroupMembersSheet
+            visible={addMembersOpen}
+            conversationId={groupConversationId}
+            onClose={() => setAddMembersOpen(false)}
+            onAdded={refreshGroup}
+          />
+        </>
+      ) : null}
     </View>
   );
 }
@@ -832,4 +1091,35 @@ const styles = StyleSheet.create({
   starHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm },
   starAuthor: { ...type.subhead, fontWeight: "600", color: colors.textPrimary, flex: 1 },
   starBody: { ...type.subhead, color: colors.textSecondary },
+  groupActions: {
+    flexDirection: "row",
+    gap: space.sm,
+    marginTop: space.md,
+  },
+  groupActionBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.xs,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surface,
+    minHeight: 40,
+  },
+  groupActionLabel: { ...type.subhead, color: colors.primary, fontWeight: "600" },
+  archiveBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.sm,
+    marginTop: space.xl,
+    marginHorizontal: space.lg,
+    paddingVertical: space.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    minHeight: 48,
+  },
+  archiveLabel: { ...type.body, fontWeight: "600" },
+  archiveLabelRestore: { color: colors.primary },
+  archiveLabelDanger: { color: colors.danger },
 });

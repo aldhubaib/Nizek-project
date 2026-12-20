@@ -39,6 +39,7 @@ const nextConfig: NextConfig = {
     remotePatterns: [
       { protocol: "https", hostname: "**.r2.dev" },
       { protocol: "https", hostname: "**.cloudflarestorage.com" },
+      { protocol: "https", hostname: "**.googleusercontent.com" },
       { protocol: "https", hostname: "img.clerk.com" },
       { protocol: "https", hostname: "www.gravatar.com" },
     ],

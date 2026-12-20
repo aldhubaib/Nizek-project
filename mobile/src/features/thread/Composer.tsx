@@ -838,7 +838,12 @@ function blockedReason(meta: ThreadMeta, mode: ComposerMode): { icon: keyof type
   if (meta.inactive) {
     return {
       icon: "lock-closed",
-      text: meta.kind === "project" || meta.kind === "client" ? "This project is closed. You can read but not write." : "This chat is closed.",
+      text:
+        meta.kind === "group"
+          ? "This group is archived. You can read but not write."
+          : meta.kind === "project" || meta.kind === "client"
+            ? "This project is closed. You can read but not write."
+            : "This chat is closed.",
     };
   }
   if (meta.readOnly) {
