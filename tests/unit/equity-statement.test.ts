@@ -8,6 +8,7 @@ import {
   figureToText,
   formatGrowth,
   formatLineValue,
+  formatLineValueShort,
   formatMoney,
   formatPercent,
   growthOf,
@@ -19,6 +20,7 @@ import {
   previousPeriod,
   statementTable,
   sumFigures,
+  summarizeGrowth,
 } from "@/lib/equity-statement";
 import {
   FINANCIAL,
@@ -314,6 +316,125 @@ describe("formatting", () => {
   it("picks the format from the line", () => {
     expect(formatLineValue(FINANCIAL.line.grossMargin, 0.5)).toBe("50%");
     expect(formatLineValue(FINANCIAL.line.ebitda, -22_000)).toBe("(22,000)");
+  });
+});
+
+describe("formatLineValueShort", () => {
+  it("headlines an amount in K and M, a loss in brackets", () => {
+    expect(formatLineValueShort(FINANCIAL.line.revenue, 360_000)).toBe("360K");
+    expect(formatLineValueShort(FINANCIAL.line.revenue, 1_234_567)).toBe("1.2M");
+    expect(formatLineValueShort(FINANCIAL.line.ebitda, -22_000)).toBe("(22K)");
+    expect(formatLineValueShort(FINANCIAL.line.cashBalance, 900)).toBe("900");
+    expect(formatLineValueShort(FINANCIAL.line.revenue, null)).toBe("—");
+  });
+
+  it("writes a share in full", () => {
+    expect(formatLineValueShort(FINANCIAL.line.grossMargin, 0.5)).toBe("50%");
+  });
+});
+
+describe("summarizeGrowth", () => {
+  const table = statementTable(
+    FINANCIAL,
+    [
+      { id: "y25", year: 2025, quarter: 0, figures: Y2025 },
+      { id: "y26", year: 2026, quarter: 0, figures: Y2026 },
+    ],
+    "YEAR",
+  );
+  const say = (key: FinancialLineKey) => summarizeGrowth(FINANCIAL.line[key], table);
+
+  it("says an amount's move as a headline percentage, year on year", () => {
+    expect(say("revenue")).toEqual({ text: "200% YoY", moved: 1, turned: false });
+    expect(say("grossProfit")).toEqual({ text: "233% YoY", moved: 1, turned: false });
+    expect(say("cashBalance")).toEqual({ text: "141% YoY", moved: 1, turned: false });
+  });
+
+  it("says a margin's move in percentage points, in full", () => {
+    expect(say("grossMargin")).toEqual({ text: "5 percentage points", moved: 1, turned: false });
+    expect(say("ebitdaMargin")).toEqual({ text: "28 percentage points", moved: 1, turned: false });
+  });
+
+  it("says a turn across zero in words, with the period", () => {
+    expect(say("ebitda")).toEqual({ text: "Turned positive in 2026", moved: 1, turned: true });
+    expect(say("netProfit")).toEqual({ text: "Turned profitable in 2026", moved: 1, turned: true });
+  });
+
+  it("keeps one decimal only while the figure is small", () => {
+    const small = statementTable(
+      FINANCIAL,
+      [
+        { id: "a", year: 2025, quarter: 0, figures: { ...Y2025, revenue: 100_000 } },
+        { id: "b", year: 2026, quarter: 0, figures: { ...Y2025, revenue: 104_500 } },
+      ],
+      "YEAR",
+    );
+    expect(summarizeGrowth(FINANCIAL.line.revenue, small).text).toBe("4.5% YoY");
+
+    // 45% → 46%: one point, said in the singular.
+    const point = statementTable(
+      FINANCIAL,
+      [
+        { id: "a", year: 2025, quarter: 0, figures: Y2025 },
+        { id: "b", year: 2026, quarter: 0, figures: { ...Y2025, costOfRevenue: 64_800 } },
+      ],
+      "YEAR",
+    );
+    expect(summarizeGrowth(FINANCIAL.line.grossMargin, point)).toMatchObject({
+      text: "1 percentage point",
+      moved: 1,
+    });
+  });
+
+  it("points down on a fall and says so quarter on quarter", () => {
+    const fell = statementTable(
+      FINANCIAL,
+      [
+        { id: "a", year: 2026, quarter: 1, figures: Y2026 },
+        { id: "b", year: 2026, quarter: 2, figures: { ...Y2026, revenue: 288_000 } },
+      ],
+      "QUARTER",
+    );
+    expect(summarizeGrowth(FINANCIAL.line.revenue, fell)).toEqual({
+      text: "20% QoQ",
+      moved: -1,
+      turned: false,
+    });
+  });
+
+  it("says when there is nothing to compare with", () => {
+    const first = statementTable(FINANCIAL, [{ id: "y26", year: 2026, quarter: 0, figures: Y2026 }], "YEAR");
+    expect(summarizeGrowth(FINANCIAL.line.revenue, first)).toEqual({
+      text: "First year reported",
+      moved: null,
+      turned: false,
+    });
+
+    const gap = statementTable(
+      FINANCIAL,
+      [
+        { id: "a", year: 2025, quarter: 0, figures: { ...Y2025, totalAssets: null } },
+        { id: "b", year: 2026, quarter: 0, figures: Y2026 },
+      ],
+      "YEAR",
+    );
+    expect(summarizeGrowth(FINANCIAL.line.totalAssets, gap).text).toBe("No 2025 figure to compare");
+  });
+
+  it("says no change rather than a signed zero", () => {
+    const flat = statementTable(
+      FINANCIAL,
+      [
+        { id: "a", year: 2025, quarter: 0, figures: Y2026 },
+        { id: "b", year: 2026, quarter: 0, figures: Y2026 },
+      ],
+      "YEAR",
+    );
+    expect(summarizeGrowth(FINANCIAL.line.revenue, flat)).toEqual({
+      text: "No change YoY",
+      moved: 0,
+      turned: false,
+    });
   });
 });
 
