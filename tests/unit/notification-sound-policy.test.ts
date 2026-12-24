@@ -163,6 +163,38 @@ describe("shouldPlayNotificationSound", () => {
       ),
     ).toEqual({ play: true, reason: "played" });
   });
+
+  it("inherits project-level notification preference for task and board sub-threads", () => {
+    expect(
+      decideNotificationSound(
+        {
+          type: NOTIFICATION_NEW,
+          threadKey: "task-99",
+          notification: {
+            type: "message",
+            tag: "thread-task-99",
+            linkUrl: "/dashboard/projects/p1/tasks/99",
+          },
+        },
+        { ...focusedCtx, threadLevels: { "project-p1": "mentions" } },
+      ),
+    ).toEqual({ play: false, reason: "mentions-only" });
+
+    expect(
+      decideNotificationSound(
+        {
+          type: NOTIFICATION_NEW,
+          threadKey: "board-12",
+          notification: {
+            type: "mention",
+            tag: "thread-board-12",
+            linkUrl: "/dashboard/projects/p1/board/12",
+          },
+        },
+        { ...focusedCtx, threadLevels: { "project-p1": "none" } },
+      ),
+    ).toEqual({ play: false, reason: "thread-muted" });
+  });
 });
 
 describe("isViewingLink", () => {

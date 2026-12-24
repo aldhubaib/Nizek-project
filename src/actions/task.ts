@@ -709,6 +709,7 @@ export async function declineTask(data: {
           linkUrl,
           tag: pushTag,
           threadKey: `task-${task.id}`,
+          fallbackThreadKey: `project-${task.projectId}`,
           mentionedIds: [submitterId],
         },
         { title, body: notifBody, url: linkUrl, type: "rejection" },

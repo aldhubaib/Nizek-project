@@ -63,6 +63,10 @@ export async function notifyMessageRecipients(
   } = input;
   if (uniqueRecipients.length === 0) return [];
   const pushTag = `thread-${threadId}`;
+  const fallbackThreadKey =
+    input.projectId && !input.conversationId && threadId !== `project-${input.projectId}`
+      ? `project-${input.projectId}`
+      : null;
   return notifyAndPush(
     {
       recipientIds: uniqueRecipients,
@@ -72,6 +76,7 @@ export async function notifyMessageRecipients(
       linkUrl: url,
       tag: pushTag,
       threadKey: threadId,
+      fallbackThreadKey,
       mentionedIds: mentionedIds ?? [],
       authorId: asBot ? NIZEK_BOT_AUTHOR_ID : userId,
     },

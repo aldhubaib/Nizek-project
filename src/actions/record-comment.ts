@@ -131,6 +131,7 @@ export async function createRecordComment(input: {
           linkUrl,
           tag: `thread-board-${input.recordId}`,
           threadKey: `board-${input.recordId}`,
+          fallbackThreadKey: `project-${input.projectId}`,
           mentionedIds: mentionRecipients,
           authorId: user.id,
         },

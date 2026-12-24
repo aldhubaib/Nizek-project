@@ -235,7 +235,7 @@ export async function sendDeadlineReminderForNote(options: {
     lastAuthor: NIZEK_BOT_NAME,
     lastMessage: preview,
     lastAt: new Date().toISOString(),
-    mentionedIds: mentionIds,
+    mentionedIds: [],
   });
 
   return { ok: true, messageId: message.id };
