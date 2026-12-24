@@ -1,7 +1,7 @@
 import { redirect, notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { canAccessEquity } from "@/lib/equity-access";
-import { getEquityPortfolio, listEquityMetrics } from "@/actions/equity";
+import { getEquityPortfolio } from "@/actions/equity";
 import { PageHeader, PageBackButton } from "@/components/page-header";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
 import { PageBody } from "@/components/page-body";
@@ -24,10 +24,7 @@ export default async function EquityPreviewPage({
   if (!(await canAccessEquity(user.id))) redirect("/dashboard");
 
   const { portfolioId } = await params;
-  const [portfolio, fields] = await Promise.all([
-    getEquityPortfolio(portfolioId),
-    listEquityMetrics(),
-  ]);
+  const portfolio = await getEquityPortfolio(portfolioId);
   if (!portfolio) notFound();
 
   return (
@@ -52,7 +49,7 @@ export default async function EquityPreviewPage({
       </PageHeader>
 
       <PageBody className="py-6 max-w-6xl mx-auto">
-        <PortfolioPitch portfolio={portfolio} fields={fields} />
+        <PortfolioPitch portfolio={portfolio} />
       </PageBody>
     </div>
   );

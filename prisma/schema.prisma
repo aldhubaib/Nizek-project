@@ -1075,8 +1075,8 @@ model EquityPortfolio {
   sets       EquitySet[]
   grants     EquityGrant[]
   tranches   EquityTranche[]
-  financialReports EquityFinancialReport[]
-  performance      EquityPerformanceEntry[]
+  financialStatements EquityFinancialStatement[]
+  performanceReports  EquityPerformanceReport[]
   opportunity      EquityOpportunity?
   productPhotos    EquityProductPhoto[]
   marketTiers      EquityMarketTier[]
@@ -1483,222 +1483,136 @@ model EquityRole {
   teamMembers EquityTeamMember[]
 }
 
-// Something a project is tracked on: users, churn, revenue, the day a licence
-// lands. Defined once here and picked per entry, so "MRR" on two projects means
-// the same thing and renaming it follows every figure already recorded.
+// One period's performance report for a portfolio company: a calendar year or
+// one quarter of it, and the seven figures every company is asked for. The
+// rest — customer growth and retention, CAC and ARPC — is worked out whenever
+// it's read (src/lib/equity-performance-statement.ts) and never stored. Growth
+// and retention stand on the report for the period before; ARPC on the
+// financial statement's revenue for the same period.
 //
-// The list is deliberately open — what's worth watching differs per startup and
-// changes as one grows, so these are rows rather than columns on the entry.
-model EquityMetric {
-  id   String @id @default(cuid())
-  name String @unique
+// Fixed lines rather than a registry of metrics, for the same reason as the
+// financial statement: every company's report has the same shape, so the
+// companies can be laid side by side and a year against the one before.
+model EquityPerformanceReport {
+  id          String          @id @default(cuid())
+  portfolioId String
+  portfolio   EquityPortfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
 
-  // PERFORMANCE | FINANCIAL. Which module offers the field: a dated reading, or
-  // a closed reporting period. Kept as one registry because the two are the same
-  // thing — a named figure recorded over and over — and one list is one place to
-  // look when a name needs changing.
-  group String @default("PERFORMANCE")
+  // The period, as on EquityFinancialStatement: quarter is 0 for the whole
+  // year and 1–4 for a quarter. The range is checked in the migration.
+  year    Int
+  quarter Int @default(0)
 
-  // NUMBER | PERCENT | DATE | FORMULA. Decides the input the form offers and how
-  // a value reads back; it's also why a metric can't be flipped between a figure
-  // and a date once values exist, there being nothing to convert. A FORMULA is
-  // never entered — it's worked out from the two fields below, every time it's
-  // read, so it can't drift out of step with them.
-  type String @default("NUMBER")
+  // Counts — at the end of the period for the base and the markets, during it
+  // for the rest. Null is "not reported", which reads as a blank line.
+  totalCustomers  Int?
+  activeCustomers Int?
+  payingCustomers Int?
+  newCustomers    Int?
+  transactions    Int?
+  activeMarkets   Int?
 
-  // ADD | SUBTRACT | MULTIPLY | DIVIDE, over leftId and rightId. Set together
-  // and only for a FORMULA; a formula missing an operand simply reads as blank
-  // rather than guessing at a value.
-  formulaOp String?
-  leftId    String?
-  left      EquityMetric?  @relation("MetricLeft", fields: [leftId], references: [id], onDelete: SetNull)
-  leftOf    EquityMetric[] @relation("MetricLeft")
-  rightId   String?
-  right     EquityMetric?  @relation("MetricRight", fields: [rightId], references: [id], onDelete: SetNull)
-  rightOf   EquityMetric[] @relation("MetricRight")
-
-  // What the figure counts — "users", "KWD/mo", "months". Shown after the number
-  // and never parsed, so it can say whatever the metric needs it to.
-  unit String?
-
-  // Where it sits in its group, on the form and on every table that follows.
-  order Int @default(0)
+  // In the portfolio's valuationCurrency: sales and marketing spend for the
+  // period, what CAC is worked out from.
+  acquisitionSpend Float?
 
   notes String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  values          EquityPerformanceValue[]
-  financialValues EquityFinancialValue[]
+  // Where the figures were read from — a dashboard export, a board deck.
+  documents EquityPerformanceReportDocument[]
 
-  @@index([group, order])
+  // One report per period per company; a correction edits the one that exists.
+  @@unique([portfolioId, year, quarter])
+  @@index([portfolioId, year])
 }
 
-// Where a project stood on a given day, across whichever metrics were worth
-// recording that day. Dated rather than periodic — unlike a financial report,
-// this is a snapshot taken when someone looks, not a period being closed.
-model EquityPerformanceEntry {
-  id          String          @id @default(cuid())
-  portfolioId String
-  portfolio   EquityPortfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
-
-  // Held at UTC midnight, like a financial report's periodStart, so two
-  // readings on the same day sort by nothing but their order of entry.
-  recordedOn DateTime
-  notes      String?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  values EquityPerformanceValue[]
-
-  @@index([portfolioId, recordedOn])
-}
-
-// One metric's value in one reading. Which column holds it is decided by the
-// metric's type: NUMBER and PERCENT land in numberValue, DATE in dateValue.
-// Storing them typed rather than as text keeps a series plottable, which is the
-// point of recording the same metric over and over.
-model EquityPerformanceValue {
-  id      String                 @id @default(cuid())
-  entryId String
-  entry   EquityPerformanceEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
-
-  // Restricted rather than cascading: a metric still being reported on can't be
-  // deleted from the registry, the same rule as a name on a cap table.
-  metricId String
-  metric   EquityMetric @relation(fields: [metricId], references: [id], onDelete: Restrict)
-
-  order Int @default(0)
-
-  numberValue Float?
-  dateValue   DateTime?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  // A metric reads once per day's reading — a second row for it would be two
-  // answers to the same question.
-  @@unique([entryId, metricId])
-  @@index([metricId])
-}
-
-// One financial field's value for one month, as stated by one pack. The twin of
-// EquityPerformanceValue, and typed the same way for the same reason: a figure
-// reported month after month is only worth plotting if it stayed a number.
-//
-// The month is on the value rather than on the pack because a pack reports
-// several of them at once — the quarterly pack that arrives in July carries
-// January through July, not a single figure for "the quarter".
-model EquityFinancialValue {
-  id       String                @id @default(cuid())
+// A file uploaded with a performance report. Same shape as a financial
+// statement's document — the file lives on R2 and only its address is kept.
+model EquityPerformanceReportDocument {
+  id       String                  @id @default(cuid())
   reportId String
-  report   EquityFinancialReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
-
-  // Restricted rather than cascading: a field still carrying reported figures
-  // can't be deleted from the registry, the same rule as a name on a cap table.
-  metricId String
-  metric   EquityMetric @relation(fields: [metricId], references: [id], onDelete: Restrict)
-
-  // Which month this figure is for, at UTC midnight on the first — the same
-  // trick as a pack's reportedOn, so a stray time-of-day can't slip a duplicate
-  // past the unique constraint below.
-  month DateTime
-
-  order Int @default(0)
-
-  numberValue Float?
-  dateValue   DateTime?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  // A field is stated once per month per pack. Twice would be one pack giving
-  // two answers about the same month. Two *packs* may both state a month —
-  // that's a restatement, and the later pack wins when the series is read.
-  @@unique([reportId, metricId, month])
-  @@index([metricId])
-  @@index([month])
-}
-
-// One pack of figures received from the founders — a quarterly management
-// report, an audit, a spreadsheet — entered by Nizek from what it says.
-//
-// A pack is not a period. It is dated by when it was reported, and it carries a
-// figure per field per month for however many months it covers. That split is
-// what lets a later pack restate an earlier month: both rows stay, and the pack
-// with the later reportedOn is the one the analysis reads. Nothing is
-// overwritten, so "January as first reported" and "January as restated in the
-// July pack" are both still answerable.
-model EquityFinancialReport {
-  id          String          @id @default(cuid())
-  portfolioId String
-  portfolio   EquityPortfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
-
-  // When this pack was reported, at UTC midnight on the first of its month.
-  // This orders packs against each other, which is the whole of the restatement
-  // rule — so it is the pack's identity here, rather than the months it happens
-  // to cover.
-  reportedOn DateTime
-  audited    Boolean  @default(false)
-
-  /// When these figures were published, or null while the pack is still being
-  /// entered. Only a published pack is read by the analysis, so a half-entered
-  /// year cannot move a total or restate a month by accident.
-  publishedAt DateTime?
-
-  /// The working copy: the pack as it currently stands in the entry grid,
-  /// saved as you type.
-  ///
-  /// Held as a blob rather than as value rows because it is never queried —
-  /// only the grid reads it, and only ever whole. Keeping it out of
-  /// EquityFinancialValue is also what lets a published pack be edited without
-  /// disturbing the figures the analysis is reading: the published rows stay
-  /// exactly as they were until the edit is published over them.
-  ///
-  /// Null once published with nothing pending.
-  draft Json?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  // What the pack states, month by month, in the portfolio's valuationCurrency
-  // where the field is money — same reasoning as a round's post-money, the
-  // figures aren't comparable across currencies without a rate.
-  values EquityFinancialValue[]
-
-  // The statements behind the figures — the P&L, bank statement or audit the
-  // pack was entered from, uploaded alongside it.
-  documents EquityFinancialDocument[]
-
-  // One pack per date is a rule about *published* packs, so it is a partial
-  // unique index created in the migration rather than an @@unique here, which
-  // Prisma cannot express. Drafts are deliberately exempt: a date typed on the
-  // way to the right one must not collide with a pack already filed, and the
-  // clash is caught when the pack is published.
-  @@index([portfolioId, reportedOn])
-  @@index([portfolioId, publishedAt])
-}
-
-// A file uploaded with a financial period: the founders' own statements, held
-// beside the figures entered from them so a figure can be checked against its
-// source. Same shape as a message attachment — the file itself lives on R2 and
-// only its address is kept here.
-model EquityFinancialDocument {
-  id       String                @id @default(cuid())
-  reportId String
-  report   EquityFinancialReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  report   EquityPerformanceReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
 
   filename String
   url      String
   fileSize Int?
   mimeType String?
-  order    Int @default(0)
+  order    Int     @default(0)
 
   createdAt DateTime @default(now())
 
   @@index([reportId])
+}
+
+// One period's financial statement for a portfolio company, as the founders
+// reported it: a calendar year or one quarter of it, and the six figures every
+// company is asked for. The rest of the P&L — gross profit, EBITDA and the three
+// margins — is worked out from these whenever it's read
+// (src/lib/equity-financial-statement.ts)
+// and never stored, so a corrected figure corrects everything standing on it.
+//
+// The lines are fixed rather than drawn from a registry of metrics so that every
+// company's statement has the same shape and the companies can be laid side by
+// side. Years and quarters are both kept exactly as entered and never combined:
+// cash and assets are balances at a point in time, so a year is not the sum of
+// its quarters.
+model EquityFinancialStatement {
+  id          String          @id @default(cuid())
+  portfolioId String
+  portfolio   EquityPortfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+
+  // The period. quarter is 0 for the whole year and 1–4 for a quarter — a
+  // number rather than a nullable one so the unique key below holds, Postgres
+  // treating two NULLs as different. The range is checked in the migration.
+  year    Int
+  quarter Int     @default(0)
+  audited Boolean @default(false)
+
+  // In the portfolio's valuationCurrency. Null is "not reported", which reads
+  // as a blank line — never as zero. A loss is a negative netProfit.
+  revenue           Float?
+  costOfRevenue     Float?
+  // Excluding depreciation and amortisation, so EBITDA comes out of it directly.
+  operatingExpenses Float?
+  netProfit         Float?
+  // Balances at the end of the period.
+  cashBalance Float?
+  totalAssets Float?
+
+  notes String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // The statements the figures were read from — the P&L, bank statement or
+  // audit — so a figure can always be checked against its source.
+  documents EquityFinancialStatementDocument[]
+
+  // One statement per period per company. A second one would be two answers
+  // about the same year; a correction edits the one that exists.
+  @@unique([portfolioId, year, quarter])
+  @@index([portfolioId, year])
+}
+
+// A file uploaded with a financial statement. Same shape as a message
+// attachment — the file itself lives on R2 and only its address is kept here.
+model EquityFinancialStatementDocument {
+  id          String                   @id @default(cuid())
+  statementId String
+  statement   EquityFinancialStatement @relation(fields: [statementId], references: [id], onDelete: Cascade)
+
+  filename String
+  url      String
+  fileSize Int?
+  mimeType String?
+  order    Int     @default(0)
+
+  createdAt DateTime @default(now())
+
+  @@index([statementId])
 }
 
 // Equity granted under a specific contract. The vesting window defaults to the

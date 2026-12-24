@@ -1,14 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  Activity,
   AlertCircle,
   AlignLeft,
-  ArrowDownRight,
-  ArrowUpRight,
-  BarChart3,
   CheckCircle2,
   Coins,
   ExternalLink,
@@ -42,7 +38,6 @@ import {
 import {
   DonutChart,
   MarketRings,
-  MetricSpark,
   QuadrantChart,
   RadarChart,
   RosePie,
@@ -51,29 +46,31 @@ import {
   TrendChart,
   seriesColor,
 } from "@/components/equity/pitch-charts";
-import type { EquityMetricDTO, EquityPortfolioDTO } from "@/actions/equity";
+import type { EquityPortfolioDTO } from "@/actions/equity";
+import { StatementTable } from "@/components/equity/statement-table";
+import {
+  FINANCIAL_KIND,
+  PERFORMANCE_KIND,
+  type ReportKind,
+} from "@/components/equity/report-kinds";
 import {
   computePortfolioEquity,
   currentSet,
   equityValueAt,
   formatLiveStatus,
-  formatMetricValue,
   formatPct,
   formatValuation,
-  formulaLabel,
-  isDateMetric,
-  isFormulaMetric,
   liveStatus,
   ourPctIn,
 } from "@/lib/equity-math";
 import {
-  formatMonth,
-  formatPackLabel,
-  monthColumn,
-  publishedPacks,
-  resolveMonthlySeries,
-  type MetricDef,
-} from "@/lib/equity-financials";
+  PERIOD_WORD,
+  defaultPeriodType,
+  formatGrowth,
+  formatLineValue,
+  formatMoney,
+  statementTable,
+} from "@/lib/equity-statement";
 
 /**
  * The portfolio read as a pitch rather than edited as a set of tables.
@@ -120,18 +117,6 @@ const SECTIONS: { id: string; label: string }[] = [
   { id: "performance", label: "Performance" },
 ];
 
-type Metric = { id: string; name: string; type: string; unit: string | null };
-
-/** Every reading of one metric, oldest first, as a line worth drawing. */
-type MetricSeries = {
-  metric: Metric;
-  points: { label: string; value: number }[];
-  /** The most recent reading, already written out for display. */
-  latest: string;
-  /** Movement since the reading before it, in the metric's own terms. */
-  change: number | null;
-};
-
 /** "5M", "870K" — a valuation short enough to sit under an axis tick. */
 function compactNumber(value: number) {
   return new Intl.NumberFormat(undefined, {
@@ -140,166 +125,12 @@ function compactNumber(value: number) {
   }).format(value);
 }
 
-type FinancialReport = EquityPortfolioDTO["financialReports"][number];
-
-/** As much of a financial field as a chart needs to know about it. */
-type FinancialField = {
-  id: string;
-  name: string;
-  type: string;
-  unit: string | null;
-  formulaOp: string | null;
-  leftId: string | null;
-  rightId: string | null;
-};
-
-/**
- * The figures to chart: every financial field in the registry, in the order it
- * lists them, plus anything reported against a field that has since left the
- * registry — a figure somebody went and got is worth showing whether or not the
- * field it was reported under survived.
- */
-function chartedFields(
-  reports: FinancialReport[],
-  registry: EquityMetricDTO[],
-): FinancialField[] {
-  const asked = registry.filter((m) => m.group === "FINANCIAL");
-  const onList = new Set(asked.map((f) => f.id));
-  const dropped = new Map<string, FinancialField>();
-  for (const report of reports) {
-    for (const value of report.values) {
-      if (onList.has(value.metricId) || dropped.has(value.metricId)) continue;
-      dropped.set(value.metricId, {
-        ...value.metric,
-        formulaOp: null,
-        leftId: null,
-        rightId: null,
-      });
-    }
-  }
-  return [...asked, ...dropped.values()];
-}
-
-/**
- * Every figure the project reports, as a series across every month on record.
- *
- * Months, not packs. A pack states several months at once, so plotting one
- * point per pack would compress a year into three dots and hide the shape the
- * chart exists to show. Where two packs state the same month, the later one is
- * the point — the same rule the tables read by.
- *
- * A calculated field is worked out here from the fields it stands on rather than
- * read from the pack, so it always agrees with them, and worked out recursively
- * so a field standing on another calculated field still answers. Which fields it
- * stands on is said on the chart. Two kinds of field are left out, both because
- * a series needs something to plot: dates, and anything the project has never
- * reported a figure for.
- */
-function financialFigures(reports: FinancialReport[], registry: EquityMetricDTO[]) {
-  const series = resolveMonthlySeries(
-    publishedPacks(reports).map((r) => ({
-      id: r.id,
-      reportedOn: r.reportedOn,
-      values: r.values,
-    })),
-  );
-  const fields = chartedFields(reports, registry).filter((f) => !isDateMetric(f.type));
-  const metricDefs = new Map<string, MetricDef>([
-    ...registry.map((m) => [m.id, m] as const),
-    // A field that has left the registry is still charted, and its own row in
-    // chartedFields carries no formula, so the registry entry wins.
-    ...fields.map((f) => [f.id, f] as const),
-  ]);
-
-  // One resolved column per month, oldest first, so every series reads across
-  // the same axis and a formula is only worked out once per month.
-  const columns = series.months.map((month) => ({
-    month,
-    values: monthColumn(
-      series,
-      metricDefs,
-      fields.map((f) => f.id),
-      month,
-    ),
-  }));
-
-  return fields
-    .map((field) => {
-      const formula = isFormulaMetric(field.type);
-
-      const rows = columns.map(({ month, values }) => {
-        const value = values.get(field.id) ?? null;
-        return {
-          label: formatMonth(month),
-          value,
-          display:
-            value == null ? "—" : formatMetricValue(field, { numberValue: value }),
-        };
-      });
-
-      return {
-        label: field.name,
-        /** "Revenue − Cost", for the fields nobody types in. */
-        calculation: formula
-          ? formulaLabel(
-              field.formulaOp,
-              registry.find((f) => f.id === field.leftId)?.name,
-              registry.find((f) => f.id === field.rightId)?.name,
-            )
-          : null,
-        rows,
-        format: (value: number) =>
-          formatMetricValue(field, { numberValue: value }),
-      };
-    })
-    .filter((figure) => figure.rows.some((row) => row.value != null))
-    // Coloured after the empty ones are gone, so the palette doesn't skip.
-    .map((figure, index) => ({
-      ...figure,
-      color: SERIES[index % SERIES.length],
-    }));
-}
-
-/** What the financials chart is standing on, in a line under the table. */
+/** The size of an uploaded statement, beside its name. */
 function formatFileSize(bytes: number | null): string | null {
   if (!bytes) return null;
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1048576).toFixed(1)} MB`;
-}
-
-function financialsNote(figures: { label: string; calculation: string | null }[]) {
-  const worked = figures.filter((f) => f.calculation);
-  const reported = figures.filter((f) => !f.calculation).map((f) => f.label);
-
-  const first =
-    reported.length > 0
-      ? `${reported.join(", ")} ${
-          reported.length === 1 ? "is" : "are"
-        } as the company reported them for the period.`
-      : "";
-  const second =
-    worked.length > 0
-      ? ` ${worked
-          .map((f) => `${f.label} is ${f.calculation}`)
-          .join(", and ")} — worked out here rather than entered, so it can't
-          drift from the figures it stands on.`
-      : "";
-  const third =
-    figures.length > 1
-      ? " Every figure shares one axis, so a large one flattens the rest; click a name below the chart to take it off and let the others fill the space."
-      : "";
-
-  return `${first}${second}${third}`.replace(/\s+/g, " ").trim();
-}
-
-function shortDay(iso: string) {
-  return new Date(iso).toLocaleDateString(undefined, {
-    day: "numeric",
-    month: "short",
-    year: "2-digit",
-    timeZone: "UTC",
-  });
 }
 
 function day(iso: string | null) {
@@ -310,44 +141,6 @@ function day(iso: string | null) {
     year: "numeric",
     timeZone: "UTC",
   });
-}
-
-/**
- * The performance readings turned inside out: stored as a reading per day, but
- * read as a metric over time. A metric only recorded once still gets a card —
- * it just has no line yet.
- */
-function metricSeriesOf(portfolio: EquityPortfolioDTO): MetricSeries[] {
-  const chronological = [...portfolio.performance].reverse();
-  const series = new Map<string, MetricSeries>();
-
-  for (const entry of chronological) {
-    for (const value of entry.values) {
-      const at = series.get(value.metricId) ?? {
-        metric: value.metric,
-        points: [],
-        latest: "—",
-        change: null,
-      };
-
-      const previous = at.points[at.points.length - 1]?.value ?? null;
-      if (!isDateMetric(value.metric.type) && value.numberValue != null) {
-        at.points.push({
-          label: shortDay(entry.recordedOn),
-          value: value.numberValue,
-        });
-        at.change = previous == null ? null : value.numberValue - previous;
-      }
-
-      // Later readings win: the list is in date order, so the last one seen is
-      // the current position.
-      at.latest = formatMetricValue(value.metric, value);
-      at.metric = value.metric;
-      series.set(value.metricId, at);
-    }
-  }
-
-  return [...series.values()];
 }
 
 /**
@@ -569,61 +362,158 @@ function HeadlineStat({
 }
 
 /**
- * One tracked metric: where it stands, which way it moved, and the shape of how
- * it got there. A date metric is a milestone rather than a series, so it gets
- * the date and nothing else.
+ * One kind of period report — the financial statement or the performance
+ * report — as the deck tells it: the table by year where there are yearly
+ * reports, otherwise by quarter; the kind's lines drawn across the periods;
+ * and the documents the figures were read from. Years and quarters are never
+ * mixed in one table: a year is not the sum of its quarters once balances are
+ * in it.
  */
-function MetricCard({ series, index }: { series: MetricSeries; index: number }) {
-  const { metric, points, latest, change } = series;
-  const color = seriesColor(index + 1);
-  const up = change != null && change > 0;
-  const down = change != null && change < 0;
-  // Stable, so the chart isn't rebuilt every time the deck re-renders.
-  const format = useCallback(
-    (value: number) => formatMetricValue(metric, { numberValue: value }),
-    [metric],
+function PeriodReportDeck<F extends string, L extends string>({
+  kind,
+  portfolio,
+  currency,
+}: {
+  kind: ReportKind<F, L>;
+  portfolio: EquityPortfolioDTO;
+  currency: string;
+}) {
+  const def = kind.definition;
+  const reports = useMemo(() => kind.reportsOf(portfolio), [kind, portfolio]);
+  const revenue = useMemo(() => kind.revenueFor(portfolio), [kind, portfolio]);
+  const table = useMemo(
+    () => statementTable(def, reports, defaultPeriodType(reports), revenue),
+    [def, reports, revenue],
+  );
+  // The kind's chart lines across the periods; shares are in the table only,
+  // since a percentage shares no axis with an amount.
+  const series = useMemo(
+    () =>
+      kind.chartLines
+        .map((key, i) => ({
+          name: def.line[key].label,
+          color: SERIES[i % SERIES.length],
+          values: table.columns.map((c) => c.values[key]),
+        }))
+        .filter((s) => s.values.some((v) => v != null)),
+    [kind.chartLines, def, table],
+  );
+  // The documents uploaded with the reports, oldest first like the table.
+  const documented = useMemo(
+    () =>
+      table.columns
+        .map(({ statement, label }) => ({
+          id: statement.id,
+          label: `${label} report`,
+          documents: statement.documents,
+        }))
+        .filter((r) => r.documents.length > 0),
+    [table],
   );
 
+  const word = PERIOD_WORD[table.type];
+  const allMoney = def.lines.every((line) => line.kind !== "count");
+  const chartMoney = kind.chartLines.every((key) => def.line[key].kind === "money");
+  const hasShare = def.lines.some((line) => line.kind === "percent");
+
   return (
-    <Panel>
-      <div className="flex items-baseline justify-between gap-2">
-        <p className="text-xs text-muted-foreground truncate">
-          {metric.name}
-        </p>
-        {change != null && change !== 0 && (
-          <span
-            className={cn(
-              "flex items-center gap-0.5 text-xs font-medium tabular-nums shrink-0",
-              up && "text-success",
-              down && "text-destructive",
-            )}
-          >
-            {up ? (
-              <ArrowUpRight className="w-3 h-3" strokeWidth={2} />
-            ) : (
-              <ArrowDownRight className="w-3 h-3" strokeWidth={2} />
-            )}
-            {format(Math.abs(change))}
-          </span>
-        )}
-      </div>
-
-      <p className="text-l font-semibold text-foreground tabular-nums leading-none mt-3">
-        {latest}
-      </p>
-
-      {points.length > 1 ? (
-        <div className="mt-4 -mx-1">
-          <MetricSpark points={points} color={color} format={format} />
-        </div>
+    <Section id={kind.id} icon={kind.icon} title={kind.title}>
+      {table.columns.length === 0 ? (
+        <NoData />
       ) : (
-        <p className="text-xs text-muted-foreground/70 mt-3.5">
-          {isDateMetric(metric.type)
-            ? "Milestone"
-            : "One reading so far — record it again to see the trend"}
-        </p>
+        <>
+          <StatementTable definition={def} table={table} currency={currency} />
+          <p className="mt-2 text-xs text-muted-foreground">
+            {allMoney
+              ? `Figures in ${currency} as the company reported them, by ${word}. `
+              : `Figures as the company reported them, by ${word}; amounts in ${currency}. `}
+            {kind.footnote}
+            {table.growth
+              ? ` The last column is ${table.growth.to.label} against ${table.growth.from.label}${
+                  hasShare ? "; percentages move in percentage points" : ""
+                }.`
+              : ""}
+          </p>
+
+          {table.columns.length > 1 && series.length > 0 && (
+            <ChartFrame
+              className="mt-4"
+              title={`${kind.chartTitle}, ${word} by ${word}`}
+              note={kind.chartNote}
+              source={`${kind.title} · ${table.columns.length} ${word}s, oldest first`}
+              data={{
+                columns: [
+                  "Line",
+                  ...table.columns.map((c) => c.label),
+                  ...(table.growth ? ["Growth"] : []),
+                ],
+                rows: def.lines.map((line) => [
+                  line.label,
+                  ...table.columns.map((c) => formatLineValue(line, c.values[line.key])),
+                  ...(table.growth ? [formatGrowth(table.growth.byLine[line.key], line)] : []),
+                ]),
+              }}
+            >
+              <SeriesArea
+                labels={table.columns.map((c) => c.label)}
+                series={series.map((s) => ({
+                  ...s,
+                  format: (value: number) =>
+                    chartMoney ? `${formatMoney(value)} ${currency}` : formatMoney(value),
+                }))}
+                format={compactNumber}
+                axisFormat={compactNumber}
+                height={300}
+              />
+            </ChartFrame>
+          )}
+        </>
       )}
-    </Panel>
+
+      {/* The documents the figures were reported from, report by report.
+          Every claim above has its paperwork here. */}
+      {documented.length > 0 && (
+        <Panel className="mt-4">
+          <p className="text-xs uppercase tracking-wide text-muted-foreground mb-3">
+            Reported documents
+          </p>
+          <div className="space-y-2.5">
+            {documented.map((pack) => (
+              <div
+                key={pack.id}
+                className="flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-4"
+              >
+                <span className="text-s font-medium text-foreground/80 w-36 shrink-0">
+                  {pack.label}
+                </span>
+                <span className="flex flex-wrap gap-x-4 gap-y-1 min-w-0">
+                  {pack.documents.map((doc) => (
+                    <a
+                      key={doc.id}
+                      href={doc.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-xs text-s text-foreground/90 no-underline hover:underline min-w-0"
+                    >
+                      <Paperclip
+                        className="w-3.5 h-3.5 shrink-0 text-muted-foreground"
+                        strokeWidth={1.5}
+                      />
+                      <span className="truncate">{doc.filename}</span>
+                      {formatFileSize(doc.fileSize) && (
+                        <span className="text-xs text-muted-foreground/60 shrink-0">
+                          {formatFileSize(doc.fileSize)}
+                        </span>
+                      )}
+                    </a>
+                  ))}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
+    </Section>
   );
 }
 
@@ -928,14 +818,7 @@ function Traction({
 
 // ─── The pitch ──────────────────────────────────────────
 
-export function PortfolioPitch({
-  portfolio,
-  fields,
-}: {
-  portfolio: EquityPortfolioDTO;
-  /** The registry, for the financial fields a period is reported with. */
-  fields: EquityMetricDTO[];
-}) {
+export function PortfolioPitch({ portfolio }: { portfolio: EquityPortfolioDTO }) {
   const currency = portfolio.valuationCurrency;
   const { granted, held, vested } = useMemo(
     () => computePortfolioEquity(portfolio),
@@ -1007,40 +890,6 @@ export function PortfolioPitch({
         })),
     [splits, currency],
   );
-
-  // The pitch reads the figures rather than editing them, so it only shows
-  // packs that have been published.
-  const reports = useMemo(
-    () => publishedPacks(portfolio.financialReports).reverse(),
-    [portfolio.financialReports],
-  );
-
-  // Every defined financial field as a series, and the months they share.
-  const figures = useMemo(
-    () => financialFigures(reports, fields),
-    [reports, fields],
-  );
-  // Every series shares one axis, so any of them can name it.
-  const monthLabels = useMemo(
-    () => figures[0]?.rows.map((row) => row.label) ?? [],
-    [figures],
-  );
-  // The statements uploaded with the packs, kept in the same oldest-first order
-  // as the chart so the two read together.
-  const documented = useMemo(
-    () =>
-      reports
-        .map((r) => ({
-          id: r.id,
-          label: `${formatPackLabel(r.reportedOn)} report`,
-          documents: r.documents,
-        }))
-        .filter((r) => r.documents.length > 0),
-    [reports],
-  );
-
-  const metrics = useMemo(() => metricSeriesOf(portfolio), [portfolio]);
-  const lastReading = portfolio.performance[0] ?? null;
 
   return (
     <div className="lg:flex lg:items-start lg:gap-8 pb-16">
@@ -1416,137 +1265,11 @@ export function PortfolioPitch({
           )}
         </Section>
 
-        {/* ── Financials: every reported figure, month by month ── */}
-        <Section
-          id="financials"
-          icon={BarChart3}
-          title="Financials"
-        >
-          {figures.length === 0 ? (
-            <NoData>
-              {reports.length === 0
-                ? "No data"
-                : `No figures reported in ${
-                    reports.length === 1 ? "this report" : "these reports"
-                  } yet.`}
-            </NoData>
-          ) : (
-            <ChartFrame
-              title="Every reported figure, month by month"
-              note={financialsNote(figures)}
-              source={`Financials · ${monthLabels.length} ${
-                monthLabels.length === 1 ? "month" : "months"
-              } from ${reports.length} ${
-                reports.length === 1 ? "report" : "reports"
-              }, oldest first`}
-              data={{
-                columns: ["Month", ...figures.map((f) => f.label)],
-                rows: monthLabels.map((label, i) => [
-                  label,
-                  ...figures.map((f) => f.rows[i]?.display ?? "—"),
-                ]),
-              }}
-            >
-              <SeriesArea
-                labels={monthLabels}
-                series={figures.map((figure) => ({
-                  name: figure.label,
-                  color: figure.color,
-                  values: figure.rows.map((row) => row.value),
-                  format: figure.format,
-                }))}
-                format={compactNumber}
-                axisFormat={compactNumber}
-                // The trend charts' plot area, plus the room this one gives up
-                // to the legend along its foot, so the two draw the same size.
-                height={402}
-              />
-            </ChartFrame>
-          )}
+        {/* ── Financials: the statement, period by period ── */}
+        <PeriodReportDeck kind={FINANCIAL_KIND} portfolio={portfolio} currency={currency} />
 
-          {/* The statements the figures were reported from, report by report.
-              Every claim above has its paperwork here. */}
-          {documented.length > 0 && (
-            <Panel className="mt-4">
-              <p className="text-xs uppercase tracking-wide text-muted-foreground mb-3">
-                Reported documents
-              </p>
-              <div className="space-y-2.5">
-                {documented.map((pack) => (
-                  <div
-                    key={pack.id}
-                    className="flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-4"
-                  >
-                    <span className="text-s font-medium text-foreground/80 w-36 shrink-0">
-                      {pack.label}
-                    </span>
-                    <span className="flex flex-wrap gap-x-4 gap-y-1 min-w-0">
-                      {pack.documents.map((doc) => (
-                        <a
-                          key={doc.id}
-                          href={doc.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-xs text-s text-foreground/90 no-underline hover:underline min-w-0"
-                        >
-                          <Paperclip
-                            className="w-3.5 h-3.5 shrink-0 text-muted-foreground"
-                            strokeWidth={1.5}
-                          />
-                          <span className="truncate">{doc.filename}</span>
-                          {formatFileSize(doc.fileSize) && (
-                            <span className="text-xs text-muted-foreground/60 shrink-0">
-                              {formatFileSize(doc.fileSize)}
-                            </span>
-                          )}
-                        </a>
-                      ))}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </Panel>
-          )}
-        </Section>
-
-        {/* ── Performance ── */}
-        <Section
-          id="performance"
-          icon={Activity}
-          title="Performance"
-        >
-          {metrics.length === 0 ? (
-            <NoData />
-          ) : (
-            <ChartFrame
-              title="Tracked data points"
-              note="One column per data point defined under Performance data, one row per reading. Each card shows the newest reading, and the figure beside it is the difference from the reading before — not a rate, just the step between the last two."
-              source={
-                lastReading
-                  ? `Performance · ${portfolio.performance.length} readings · last recorded ${day(lastReading.recordedOn)}`
-                  : "Performance"
-              }
-              data={{
-                columns: ["Reading", ...metrics.map((m) => m.metric.name)],
-                rows: [...portfolio.performance].map((entry) => [
-                  day(entry.recordedOn) ?? "—",
-                  ...metrics.map((m) => {
-                    const value = entry.values.find(
-                      (v) => v.metricId === m.metric.id,
-                    );
-                    return value ? formatMetricValue(value.metric, value) : "—";
-                  }),
-                ]),
-              }}
-            >
-              <div className="grid grid-cols-1 @md/card:grid-cols-2 @lg/card:grid-cols-3 gap-x-4 gap-y-6">
-                {metrics.map((series, i) => (
-                  <MetricCard key={series.metric.id} series={series} index={i} />
-                ))}
-              </div>
-            </ChartFrame>
-          )}
-        </Section>
+        {/* ── Performance: customers, period by period ── */}
+        <PeriodReportDeck kind={PERFORMANCE_KIND} portfolio={portfolio} currency={currency} />
 
       </div>
     </div>

@@ -1,0 +1,419 @@
+// @vitest-environment jsdom
+
+// The period-report section and the cross-portfolio view, drawn for both kinds
+// of report, read back off the DOM: the right lines, the right figures, the
+// worked-out ones worked out, and the growth column in words where it should be.
+
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
+}));
+
+vi.mock("@/actions/equity", () => ({
+  saveEquityFinancialStatement: vi.fn(),
+  deleteEquityFinancialStatement: vi.fn(),
+  saveEquityPerformanceReport: vi.fn(),
+  deleteEquityPerformanceReport: vi.fn(),
+}));
+
+// The charts draw on a canvas jsdom doesn't have; the table behind them is
+// what's under test.
+vi.mock("@/components/equity/pitch-charts", () => ({
+  SERIES: ["#111", "#222", "#333"],
+  SeriesArea: () => React.createElement("div", { "data-testid": "series-area" }),
+}));
+
+import { PeriodReportSection } from "@/components/equity/period-report-section";
+import { CrossProjectStatements } from "@/components/equity/cross-project-statements";
+import { FINANCIAL_KIND, PERFORMANCE_KIND } from "@/components/equity/report-kinds";
+import type { EquityPortfolioDTO } from "@/actions/equity";
+
+beforeAll(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+type Financial = EquityPortfolioDTO["financialStatements"][number];
+type Performance = EquityPortfolioDTO["performanceReports"][number];
+
+const DOC = {
+  id: "doc-1",
+  filename: "FY2026 accounts.pdf",
+  url: "https://files.example/fy2026.pdf",
+  fileSize: 120_000,
+  mimeType: "application/pdf",
+  order: 1,
+};
+
+function financial(
+  year: number,
+  figures: Financial["figures"],
+  extra: Partial<Financial> = {},
+): Financial {
+  return {
+    id: `fin-${year}-${extra.quarter ?? 0}`,
+    year,
+    quarter: 0,
+    audited: false,
+    figures,
+    notes: null,
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    documents: [],
+    ...extra,
+  };
+}
+
+function performance(
+  year: number,
+  figures: Performance["figures"],
+  extra: Partial<Performance> = {},
+): Performance {
+  return {
+    id: `perf-${year}-${extra.quarter ?? 0}`,
+    year,
+    quarter: 0,
+    figures,
+    notes: null,
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    documents: [],
+    ...extra,
+  };
+}
+
+const FIN_2025: Financial["figures"] = {
+  revenue: 120_000,
+  costOfRevenue: 66_000,
+  operatingExpenses: 76_000,
+  netProfit: -26_000,
+  cashBalance: 51_000,
+  totalAssets: 82_000,
+};
+const FIN_2026: Financial["figures"] = {
+  revenue: 360_000,
+  costOfRevenue: 180_000,
+  operatingExpenses: 145_000,
+  netProfit: 27_000,
+  cashBalance: 123_000,
+  totalAssets: 201_000,
+};
+const PERF_2025: Performance["figures"] = {
+  totalCustomers: 1_000,
+  activeCustomers: 700,
+  payingCustomers: 400,
+  newCustomers: 600,
+  transactions: 9_000,
+  acquisitionSpend: 30_000,
+  activeMarkets: 2,
+};
+const PERF_2026: Performance["figures"] = {
+  totalCustomers: 1_500,
+  activeCustomers: 1_200,
+  payingCustomers: 900,
+  newCustomers: 700,
+  transactions: 20_000,
+  acquisitionSpend: 28_000,
+  activeMarkets: 3,
+};
+
+function portfolio(
+  id: string,
+  name: string,
+  currency: string,
+  financialStatements: Financial[],
+  performanceReports: Performance[],
+): EquityPortfolioDTO {
+  return {
+    id,
+    valuationCurrency: currency,
+    project: { id: `project-${id}`, name, logoUrl: null, description: null },
+    financialStatements,
+    performanceReports,
+  } as unknown as EquityPortfolioDTO;
+}
+
+// ── Mounting ────────────────────────────────────────────────────────────────
+
+let roots: { root: Root; host: HTMLElement }[] = [];
+
+function mount(element: React.ReactElement) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(element));
+  roots.push({ root, host });
+  return host;
+}
+
+function text(host: HTMLElement) {
+  return host.textContent ?? "";
+}
+
+/** The section starts folded; its heading is the button that opens it. */
+function open(host: HTMLElement) {
+  const heading = host.querySelector<HTMLButtonElement>("button[aria-expanded]");
+  if (!heading) throw new Error("no heading to open");
+  act(() => heading.click());
+}
+
+function rows(host: HTMLElement) {
+  return [...host.querySelectorAll("tbody tr")].map((tr) =>
+    [...tr.querySelectorAll("th, td")].map((cell) => cell.textContent?.trim() ?? ""),
+  );
+}
+
+function row(host: HTMLElement, label: string) {
+  const found = rows(host).find((cells) => cells[0].startsWith(label));
+  if (!found) throw new Error(`no row "${label}" in ${JSON.stringify(rows(host).map((r) => r[0]))}`);
+  return found;
+}
+
+afterEach(() => {
+  for (const { root, host } of roots) {
+    act(() => root.unmount());
+    host.remove();
+  }
+  roots = [];
+});
+
+// ── The section, financial kind ─────────────────────────────────────────────
+
+describe("PeriodReportSection · Financials", () => {
+  const p = portfolio(
+    "p1",
+    "Acme",
+    "KWD",
+    [
+      financial(2026, FIN_2026, { id: "y26", audited: true, documents: [DOC] }),
+      financial(2025, FIN_2025, { id: "y25" }),
+    ],
+    [],
+  );
+
+  it("draws the statement with the worked-out lines and growth in words", () => {
+    const host = mount(
+      <PeriodReportSection kind={FINANCIAL_KIND} portfolio={p} currency="KWD" />,
+    );
+    open(host);
+
+    expect(text(host)).toContain("Figures in KWD");
+    expect(row(host, "Revenue")).toEqual(["Revenue", "120,000", "360,000", "+200%"]);
+    expect(row(host, "Gross Profit")).toEqual(["Gross Profit", "54,000", "180,000", "+233.3%"]);
+    expect(row(host, "Gross Margin")).toEqual(["Gross Margin", "45%", "50%", "+5 pp"]);
+    expect(row(host, "EBITDA")).toEqual(["EBITDA", "(22,000)", "35,000", "Turned positive"]);
+    expect(row(host, "Net Profit / Loss")).toEqual([
+      "Net Profit / Loss",
+      "(26,000)",
+      "27,000",
+      "Turned profitable",
+    ]);
+    expect(row(host, "Net Profit Margin")).toEqual(["Net Profit Margin", "-21.7%", "7.5%", "+29.2 pp"]);
+  });
+
+  it("marks the audited year and says what the growth column compares", () => {
+    const host = mount(
+      <PeriodReportSection kind={FINANCIAL_KIND} portfolio={p} currency="KWD" />,
+    );
+    open(host);
+    expect(text(host)).toContain("audited");
+    expect(text(host)).toContain("YoY growth compares 2026 with 2025; percentages move in percentage points.");
+  });
+
+  it("lists the reports newest first with their badge, figures and documents", () => {
+    const host = mount(
+      <PeriodReportSection kind={FINANCIAL_KIND} portfolio={p} currency="KWD" />,
+    );
+    open(host);
+    const body = text(host);
+    expect(body.indexOf("2026 report")).toBeLessThan(body.indexOf("2025 report"));
+    expect(body).toContain("Audited");
+    expect(body).toContain("Unaudited");
+    expect(body).toContain("All 6 figures · 1 document");
+  });
+
+  it("says when the shown kind has nothing yet", () => {
+    const quarterly = portfolio("p2", "Acme", "KWD", [financial(2026, FIN_2026, { quarter: 3 })], []);
+    const host = mount(
+      <PeriodReportSection kind={FINANCIAL_KIND} portfolio={quarterly} currency="KWD" />,
+    );
+    open(host);
+    // Opens on quarters, the only kind reported.
+    expect(text(host)).toContain("Q3 2026");
+    const yearly = host.querySelector<HTMLButtonElement>('[role="tab"]');
+    act(() => yearly!.click());
+    expect(text(host)).toContain("No yearly reports yet — the quarterly ones are under the other tab.");
+  });
+});
+
+// ── The section, performance kind ───────────────────────────────────────────
+
+describe("PeriodReportSection · Performance", () => {
+  const p = portfolio(
+    "p1",
+    "Acme",
+    "KWD",
+    [financial(2026, FIN_2026), financial(2025, FIN_2025)],
+    [performance(2026, PERF_2026, { documents: [DOC] }), performance(2025, PERF_2025)],
+  );
+
+  it("draws counts as counts and says the currency only on the money lines", () => {
+    const host = mount(
+      <PeriodReportSection kind={PERFORMANCE_KIND} portfolio={p} currency="KWD" />,
+    );
+    open(host);
+
+    expect(text(host)).not.toContain("Figures in KWD");
+    expect(row(host, "Total Customers")).toEqual(["Total Customers", "1,000", "1,500", "+50%"]);
+    expect(row(host, "Total Transactions")).toEqual(["Total Transactions", "9,000", "20,000", "+122.2%"]);
+    expect(row(host, "Customer Acquisition Spend")[0]).toBe("Customer Acquisition SpendKWD");
+    expect(row(host, "Active Markets")).toEqual(["Active Markets", "2", "3", "+50%"]);
+  });
+
+  it("works growth and retention out against the year before, and ARPC off the financial report", () => {
+    const host = mount(
+      <PeriodReportSection kind={PERFORMANCE_KIND} portfolio={p} currency="KWD" />,
+    );
+    open(host);
+
+    // 2025 is the first report: nothing before it to grow from.
+    expect(row(host, "Customer Growth")).toEqual(["Customer Growth", "—", "50%", "—"]);
+    expect(row(host, "Customer Retention")).toEqual(["Customer Retention", "—", "80%", "—"]);
+    expect(row(host, "Customer Acquisition Cost")).toEqual([
+      "Customer Acquisition Cost (CAC)KWD",
+      "50",
+      "40",
+      "-20%",
+    ]);
+    // 120,000 ÷ 1,000 and 360,000 ÷ 1,500.
+    expect(row(host, "Average Revenue per Customer")).toEqual([
+      "Average Revenue per Customer (ARPC)KWD",
+      "120",
+      "240",
+      "+100%",
+    ]);
+  });
+
+  it("has no audited badge, and counts the seven figures", () => {
+    const host = mount(
+      <PeriodReportSection kind={PERFORMANCE_KIND} portfolio={p} currency="KWD" />,
+    );
+    open(host);
+    const body = text(host);
+    expect(body).not.toContain("Unaudited");
+    expect(body).toContain("All 7 figures · 1 document");
+    expect(body).toContain("Performance");
+  });
+
+  it("offers whole-number boxes for the counts on the form", () => {
+    const host = mount(
+      <PeriodReportSection kind={PERFORMANCE_KIND} portfolio={p} currency="KWD" />,
+    );
+    open(host);
+    const add = host.querySelector<HTMLButtonElement>('button[aria-label="Add report"]');
+    act(() => add!.click());
+
+    const customers = host.querySelector<HTMLInputElement>("#figure-performance-totalCustomers");
+    const spend = host.querySelector<HTMLInputElement>("#figure-performance-acquisitionSpend");
+    expect(customers?.getAttribute("inputmode")).toBe("numeric");
+    expect(spend?.getAttribute("inputmode")).toBe("decimal");
+    expect(host.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(text(host)).toContain("They stay blank until those exist.");
+  });
+});
+
+// ── Across the portfolio ────────────────────────────────────────────────────
+
+describe("CrossProjectStatements · Financials", () => {
+  it("adds the companies up in one currency and ranks them by net margin", () => {
+    const host = mount(
+      <CrossProjectStatements
+        kind={FINANCIAL_KIND}
+        portfolios={[
+          portfolio("a", "Acme", "KWD", [financial(2026, FIN_2026)], []),
+          portfolio("b", "Bolt", "KWD", [financial(2026, FIN_2025)], []),
+        ]}
+      />,
+    );
+    const body = text(host);
+    expect(row(host, "Portfolio")).toContain("480,000");
+    expect(row(host, "Portfolio")).toContain("1,000");
+    expect(body).toContain("Ranked by net profit margin · 2026");
+    expect(body).toContain("The portfolio row adds the companies up in KWD.");
+  });
+
+  it("has no total across currencies", () => {
+    const host = mount(
+      <CrossProjectStatements
+        kind={FINANCIAL_KIND}
+        portfolios={[
+          portfolio("a", "Acme", "KWD", [financial(2026, FIN_2026)], []),
+          portfolio("b", "Bolt", "USD", [financial(2026, FIN_2025)], []),
+        ]}
+      />,
+    );
+    expect(rows(host).some((r) => r[0] === "Portfolio")).toBe(false);
+    expect(text(host)).toContain("so there is no portfolio total");
+  });
+});
+
+describe("CrossProjectStatements · Performance", () => {
+  it("adds the counts up across currencies and leaves the money lines out", () => {
+    const host = mount(
+      <CrossProjectStatements
+        kind={PERFORMANCE_KIND}
+        portfolios={[
+          portfolio("a", "Acme", "KWD", [], [performance(2026, PERF_2026)]),
+          portfolio("b", "Bolt", "USD", [], [performance(2026, PERF_2025)]),
+        ]}
+      />,
+    );
+    const total = row(host, "Portfolio");
+    // Total Customers 1,500 + 1,000; Active Markets 3 + 2.
+    expect(total).toContain("2,500");
+    expect(total).toContain("5");
+    const lines = PERFORMANCE_KIND.definition.lines.map((l) => l.label);
+    const spend = total[lines.indexOf("Customer Acquisition Spend") + 1];
+    const cac = total[lines.indexOf("Customer Acquisition Cost (CAC)") + 1];
+    expect(spend).toBe("—");
+    expect(cac).toBe("—");
+    expect(text(host)).toContain("the money lines are left out of the portfolio row");
+    expect(text(host)).toContain("The portfolio row adds the counts up.");
+  });
+
+  it("ranks the companies by customer growth against their own year before", () => {
+    const host = mount(
+      <CrossProjectStatements
+        kind={PERFORMANCE_KIND}
+        portfolios={[
+          portfolio(
+            "a",
+            "Acme",
+            "KWD",
+            [financial(2026, FIN_2026)],
+            [performance(2026, PERF_2026), performance(2025, PERF_2025)],
+          ),
+          portfolio(
+            "b",
+            "Bolt",
+            "KWD",
+            [],
+            [
+              performance(2026, { ...PERF_2025, totalCustomers: 1_100 }),
+              performance(2025, PERF_2025),
+            ],
+          ),
+        ]}
+      />,
+    );
+    const body = text(host);
+    expect(body).toContain("Ranked by customer growth · 2026");
+    // Acme grew 50%, Bolt 10%; Acme's ARPC reads off its financial report.
+    expect(body.indexOf("Ranked by customer growth")).toBeLessThan(body.lastIndexOf("Acme"));
+    expect(row(host, "Acme")).toContain("50%");
+    expect(row(host, "Acme")).toContain("240");
+    expect(row(host, "Bolt")).toContain("10%");
+    // The portfolio total grows from the summed year before: 2,600 from 2,000.
+    expect(row(host, "Portfolio")).toContain("30%");
+  });
+});

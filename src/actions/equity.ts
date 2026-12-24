@@ -3,25 +3,29 @@
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { Prisma } from "@/generated/prisma/client";
 import { canAccessEquity } from "@/lib/equity-access";
+import { computeContractEndDate, isOngoing, sumTrancheEquity } from "@/lib/equity-math";
 import {
-  computeContractEndDate,
-  EQUITY_FORMULA_OP,
-  EQUITY_METRIC_TYPE,
-  formatMetricValue,
-  isDateMetric,
-  isFormulaMetric,
-  isOngoing,
-  sumTrancheEquity,
-} from "@/lib/equity-math";
+  NO_CONTEXT,
+  figureLine,
+  formatLineValue,
+  hasAnyFigure,
+  isValidPeriod,
+  periodLabel,
+  type Figures,
+  type Period,
+  type StatementDefinition,
+} from "@/lib/equity-statement";
 import {
-  formatMonth,
-  formatPackLabel,
-  monthKeyOf,
-  packCellsToValues,
-  wouldCycle,
-} from "@/lib/equity-financials";
+  FINANCIAL,
+  type FinancialFigureKey,
+  type FinancialFigures,
+} from "@/lib/equity-financial-statement";
+import {
+  PERFORMANCE,
+  type PerformanceFigureKey,
+  type PerformanceFigures,
+} from "@/lib/equity-performance-statement";
 import { isCountryCode } from "@/lib/countries";
 import { formatMarketAmount } from "@/lib/market-size";
 import { addToTrash } from "@/lib/trash";
@@ -63,6 +67,32 @@ async function portfolioCurrency(portfolioId: string) {
   return portfolio?.valuationCurrency ?? "KWD";
 }
 
+/** A report's entered figures, picked off its row by the definition's keys. */
+function pickFigures<F extends string>(
+  def: StatementDefinition<F, string>,
+  row: Record<F, number | null>,
+): Figures<F> {
+  return Object.fromEntries(def.figures.map((key) => [key, row[key]])) as Figures<F>;
+}
+
+function serializeDocument(d: {
+  id: string;
+  filename: string;
+  url: string;
+  fileSize: number | null;
+  mimeType: string | null;
+  order: number;
+}) {
+  return {
+    id: d.id,
+    filename: d.filename,
+    url: d.url,
+    fileSize: d.fileSize,
+    mimeType: d.mimeType,
+    order: d.order,
+  };
+}
+
 const PORTFOLIO_INCLUDE = {
   project: { select: { id: true, name: true, logoUrl: true, description: true } },
   // Deal-level dilution schedule: tranches not tied to a specific grant.
@@ -82,31 +112,15 @@ const PORTFOLIO_INCLUDE = {
       },
     },
   },
-  // Newest pack first, for the same reason; within one, month order then the
-  // order the fields are defined in, so a pack reads as a table.
-  financialReports: {
-    orderBy: { reportedOn: "desc" as const },
-    include: {
-      values: {
-        orderBy: [{ month: "asc" as const }, { order: "asc" as const }],
-        include: {
-          metric: { select: { id: true, name: true, type: true, unit: true } },
-        },
-      },
-      documents: { orderBy: { order: "asc" as const } },
-    },
+  // Newest period first, for the same reason. Years and quarters are mixed
+  // here and told apart by quarter being 0; the views split them.
+  financialStatements: {
+    orderBy: [{ year: "desc" as const }, { quarter: "desc" as const }],
+    include: { documents: { orderBy: { order: "asc" as const } } },
   },
-  // Newest reading first; within one, the order the metrics were entered in.
-  performance: {
-    orderBy: { recordedOn: "desc" as const },
-    include: {
-      values: {
-        orderBy: { order: "asc" as const },
-        include: {
-          metric: { select: { id: true, name: true, type: true, unit: true } },
-        },
-      },
-    },
+  performanceReports: {
+    orderBy: [{ year: "desc" as const }, { quarter: "desc" as const }],
+    include: { documents: { orderBy: { order: "asc" as const } } },
   },
   opportunity: {
     include: {
@@ -214,21 +228,19 @@ function serialize(p: {
       tranches: { id: string; order: number; equityPct: number; startsAtValuation: number }[];
     }[];
   }[];
-  financialReports: {
+  financialStatements: {
     id: string;
-    reportedOn: Date;
+    year: number;
+    quarter: number;
     audited: boolean;
-    publishedAt: Date | null;
-    draft: unknown;
-    values: {
-      id: string;
-      metricId: string;
-      month: Date;
-      order: number;
-      numberValue: number | null;
-      dateValue: Date | null;
-      metric: { id: string; name: string; type: string; unit: string | null };
-    }[];
+    revenue: number | null;
+    costOfRevenue: number | null;
+    operatingExpenses: number | null;
+    netProfit: number | null;
+    cashBalance: number | null;
+    totalAssets: number | null;
+    notes: string | null;
+    updatedAt: Date;
     documents: {
       id: string;
       filename: string;
@@ -238,17 +250,26 @@ function serialize(p: {
       order: number;
     }[];
   }[];
-  performance: {
+  performanceReports: {
     id: string;
-    recordedOn: Date;
+    year: number;
+    quarter: number;
+    totalCustomers: number | null;
+    activeCustomers: number | null;
+    payingCustomers: number | null;
+    newCustomers: number | null;
+    transactions: number | null;
+    activeMarkets: number | null;
+    acquisitionSpend: number | null;
     notes: string | null;
-    values: {
+    updatedAt: Date;
+    documents: {
       id: string;
-      metricId: string;
+      filename: string;
+      url: string;
+      fileSize: number | null;
+      mimeType: string | null;
       order: number;
-      numberValue: number | null;
-      dateValue: Date | null;
-      metric: { id: string; name: string; type: string; unit: string | null };
     }[];
   }[];
   opportunity: {
@@ -381,42 +402,26 @@ function serialize(p: {
         })),
       })),
     })),
-    financialReports: p.financialReports.map((r) => ({
-      id: r.id,
-      reportedOn: r.reportedOn.toISOString(),
-      audited: r.audited,
-      publishedAt: r.publishedAt?.toISOString() ?? null,
-      draft: asPackDraft(r.draft),
-      values: r.values.map((v) => ({
-        id: v.id,
-        metricId: v.metricId,
-        month: v.month.toISOString(),
-        order: v.order,
-        numberValue: v.numberValue,
-        dateValue: v.dateValue?.toISOString() ?? null,
-        metric: v.metric,
-      })),
-      documents: r.documents.map((d) => ({
-        id: d.id,
-        filename: d.filename,
-        url: d.url,
-        fileSize: d.fileSize,
-        mimeType: d.mimeType,
-        order: d.order,
-      })),
+    // The entered figures under one key, which is the shape the statement
+    // library reads and the form edits.
+    financialStatements: p.financialStatements.map((s) => ({
+      id: s.id,
+      year: s.year,
+      quarter: s.quarter,
+      audited: s.audited,
+      figures: pickFigures(FINANCIAL, s),
+      notes: s.notes,
+      updatedAt: s.updatedAt.toISOString(),
+      documents: s.documents.map(serializeDocument),
     })),
-    performance: p.performance.map((entry) => ({
-      id: entry.id,
-      recordedOn: entry.recordedOn.toISOString(),
-      notes: entry.notes,
-      values: entry.values.map((v) => ({
-        id: v.id,
-        metricId: v.metricId,
-        order: v.order,
-        numberValue: v.numberValue,
-        dateValue: v.dateValue?.toISOString() ?? null,
-        metric: v.metric,
-      })),
+    performanceReports: p.performanceReports.map((r) => ({
+      id: r.id,
+      year: r.year,
+      quarter: r.quarter,
+      figures: pickFigures(PERFORMANCE, r),
+      notes: r.notes,
+      updatedAt: r.updatedAt.toISOString(),
+      documents: r.documents.map(serializeDocument),
     })),
     opportunity: p.opportunity
       ? {
@@ -1513,459 +1518,16 @@ export async function deleteEquityRole(roleId: string) {
   revalidatePath("/dashboard/equity");
 }
 
-// ─── Metrics ────────────────────────────────────────────
-
-export type EquityMetricDTO = {
-  id: string;
-  name: string;
-  /** PERFORMANCE | FINANCIAL — which module offers the field. */
-  group: string;
-  type: string;
-  unit: string | null;
-  order: number;
-  /** Set together, and only on a calculated field. */
-  formulaOp: string | null;
-  leftId: string | null;
-  rightId: string | null;
-  /** Values recorded against it — a field in use can't be deleted or retyped. */
-  valueCount: number;
-};
-
-const METRIC_COUNTS = {
-  _count: { select: { values: true, financialValues: true } },
-} as const;
-
-/** Both modules record against the same registry, so both count as use. */
-function usageOf(metric: {
-  _count: { values: number; financialValues: number };
-}) {
-  return metric._count.values + metric._count.financialValues;
-}
-
-export async function listEquityMetrics(): Promise<EquityMetricDTO[]> {
-  await requireEquityAccess();
-  const metrics = await prisma.equityMetric.findMany({
-    orderBy: [{ group: "asc" }, { order: "asc" }, { name: "asc" }],
-    include: METRIC_COUNTS,
-  });
-  return metrics.map((m) => ({
-    id: m.id,
-    name: m.name,
-    group: m.group,
-    type: m.type,
-    unit: m.unit,
-    order: m.order,
-    formulaOp: m.formulaOp,
-    leftId: m.leftId,
-    rightId: m.rightId,
-    valueCount: usageOf(m),
-  }));
-}
-
-type MetricInput = {
-  name: string;
-  group?: string;
-  type: string;
-  unit?: string | null;
-  formulaOp?: string | null;
-  leftId?: string | null;
-  rightId?: string | null;
-};
-
-function metricType(type: string) {
-  return type in EQUITY_METRIC_TYPE ? type : "NUMBER";
-}
-
-function metricGroup(group: string | undefined) {
-  return group === "FINANCIAL" ? "FINANCIAL" : "PERFORMANCE";
-}
-
-/**
- * The two operands of a calculated field, checked before they're stored.
- *
- * Both have to exist and sit in the same group as the field itself. An operand
- * may be calculated in its own right — a P&L needs that, since net profit is
- * built on gross profit rather than on revenue a second time — so the one thing
- * refused is a loop: a field that reaches itself has no value anybody could
- * name. A field that isn't calculated has its operands cleared, so nothing
- * stale is left pointing.
- */
-async function resolveFormula(data: MetricInput, group: string, metricId?: string) {
-  if (metricType(data.type) !== "FORMULA") {
-    return { formulaOp: null, leftId: null, rightId: null };
-  }
-
-  const op = data.formulaOp;
-  if (!op || !(op in EQUITY_FORMULA_OP)) {
-    throw new Error("Pick what the calculation does");
-  }
-  if (!data.leftId || !data.rightId) {
-    throw new Error("A calculated field needs two fields to work from");
-  }
-
-  // The whole group, not just the two operands: judging a cycle means following
-  // a calculated operand down to whatever it is itself built from.
-  const siblings = await prisma.equityMetric.findMany({
-    where: { group },
-    select: { id: true, name: true, group: true, type: true, leftId: true, rightId: true },
-  });
-  const registry = new Map(siblings.map((m) => [m.id, m]));
-
-  for (const id of [data.leftId, data.rightId]) {
-    const operand = registry.get(id) ?? null;
-    if (!operand) {
-      const elsewhere = await prisma.equityMetric.findUnique({
-        where: { id },
-        select: { name: true },
-      });
-      if (!elsewhere) throw new Error("That field no longer exists");
-      throw new Error(
-        `${elsewhere.name} is in a different group — a calculation can only use fields beside it`,
-      );
-    }
-    if (isDateMetric(operand.type)) {
-      throw new Error(`${operand.name} is a date, so there's nothing to work out with it`);
-    }
-    if (metricId && wouldCycle(metricId, id, registry)) {
-      throw new Error(
-        `${operand.name} is already worked out from this field, so using it here would be circular`,
-      );
-    }
-  }
-
-  return { formulaOp: op, leftId: data.leftId, rightId: data.rightId };
-}
-
-export async function addEquityMetric(data: MetricInput) {
-  await requireEquityAccess();
-  const name = data.name.trim();
-  if (!name) throw new Error("A name is required");
-
-  const group = metricGroup(data.group);
-  const formula = await resolveFormula(data, group);
-  // Appended to its own group, so a new field lands at the end of the form
-  // rather than in the middle of one already being filled in.
-  const last = await prisma.equityMetric.findFirst({
-    where: { group },
-    orderBy: { order: "desc" },
-    select: { order: true },
-  });
-
-  try {
-    const metric = await prisma.equityMetric.create({
-      data: {
-        name,
-        group,
-        type: metricType(data.type),
-        unit: data.unit?.trim() || null,
-        order: (last?.order ?? 0) + 1,
-        ...formula,
-      },
-    });
-    revalidatePath("/dashboard/equity");
-    return { id: metric.id };
-  } catch (err) {
-    throw asDuplicateNameError(err, name) ?? err;
-  }
-}
-
-export async function updateEquityMetric(metricId: string, data: MetricInput) {
-  await requireEquityAccess();
-  const name = data.name.trim();
-  if (!name) throw new Error("A name is required");
-
-  const existing = await prisma.equityMetric.findUnique({
-    where: { id: metricId },
-    include: METRIC_COUNTS,
-  });
-  if (!existing) throw new Error("Metric not found");
-
-  const used = usageOf(existing);
-  const type = metricType(data.type);
-  const group = metricGroup(data.group ?? existing.group);
-
-  // A figure, a date and a calculation are held in different places — two
-  // columns and nowhere at all — so changing between them would leave every
-  // value recorded so far pointing at an empty one. Renaming and re-labelling
-  // stay open; those don't touch what was recorded.
-  if (
-    used > 0 &&
-    (isDateMetric(type) !== isDateMetric(existing.type) ||
-      isFormulaMetric(type) !== isFormulaMetric(existing.type))
-  ) {
-    throw new Error(
-      `${existing.name} already has ${used} value${used === 1 ? "" : "s"} recorded, so its type can't change`,
-    );
-  }
-  if (used > 0 && group !== existing.group) {
-    throw new Error(
-      `${existing.name} already has ${used} value${
-        used === 1 ? "" : "s"
-      } recorded, so it can't move to another group`,
-    );
-  }
-  const formula = await resolveFormula({ ...data, type }, group, metricId);
-
-  try {
-    await prisma.equityMetric.update({
-      where: { id: metricId },
-      data: { name, group, type, unit: data.unit?.trim() || null, ...formula },
-    });
-  } catch (err) {
-    throw asDuplicateNameError(err, name) ?? err;
-  }
-  revalidatePath("/dashboard/equity");
-}
-
-export async function deleteEquityMetric(metricId: string) {
-  await requireEquityAccess();
-  const metric = await prisma.equityMetric.findUnique({
-    where: { id: metricId },
-    include: {
-      ...METRIC_COUNTS,
-      leftOf: { select: { name: true } },
-      rightOf: { select: { name: true } },
-    },
-  });
-  if (!metric) throw new Error("Metric not found");
-
-  const used = usageOf(metric);
-  if (used > 0) {
-    throw new Error(
-      `${metric.name} has ${used} value${
-        used === 1 ? "" : "s"
-      } recorded and can't be deleted`,
-    );
-  }
-
-  // Deleting an operand would quietly empty the calculation standing on it, so
-  // the calculation has to go, or be pointed elsewhere, first.
-  const dependants = [...metric.leftOf, ...metric.rightOf].map((m) => m.name);
-  if (dependants.length > 0) {
-    throw new Error(
-      `${metric.name} is used by ${[...new Set(dependants)].join(", ")} — change those first`,
-    );
-  }
-
-  await prisma.equityMetric.delete({ where: { id: metricId } });
-  revalidatePath("/dashboard/equity");
-}
-
 // ─── What one project reports ───────────────────────────
 
-// ─── Performance readings ───────────────────────────────
-
-type PerformanceValueInput = {
-  metricId: string;
-  /** Whichever of the two the metric's type calls for; the other is ignored. */
-  numberValue?: number | null;
-  dateValue?: string | null;
-};
-
-type PerformanceEntryInput = {
-  recordedOn: string;
-  notes?: string | null;
-  values: PerformanceValueInput[];
-};
-
-const PERFORMANCE_VALUES_INCLUDE = {
-  values: {
-    orderBy: { order: "asc" as const },
-    include: { metric: { select: { name: true, type: true, unit: true } } },
-  },
-};
-
-type StoredValue = {
-  numberValue: number | null;
-  dateValue: Date | null;
-  metric: { name: string; type: string; unit: string | null };
-};
-
 /**
- * Rows as they'll be stored, with the value put in the column its metric calls
- * for. Rows without a metric picked are dropped rather than rejected — the form
- * starts every new line empty, and an untouched one isn't an error. A metric
- * named twice in one reading is refused, being two answers to one question.
+ * A date as typed, held at UTC midnight, so two entries on one day are the
+ * same day whatever time zone they were entered from.
  */
-async function preparePerformanceValues(values: PerformanceValueInput[]) {
-  const rows = values.filter((v) => v.metricId);
-  if (rows.length === 0) throw new Error("Add at least one metric to record");
-
-  const ids = rows.map((v) => v.metricId);
-  if (new Set(ids).size !== ids.length) {
-    throw new Error("A metric can only be recorded once per reading");
-  }
-
-  const metrics = await prisma.equityMetric.findMany({
-    where: { id: { in: ids } },
-    select: { id: true, name: true, type: true },
-  });
-  const byId = new Map(metrics.map((m) => [m.id, m]));
-
-  return rows.map((row, i) => {
-    const metric = byId.get(row.metricId);
-    if (!metric) throw new Error("That metric no longer exists");
-
-    if (isDateMetric(metric.type)) {
-      const date = row.dateValue ? new Date(row.dateValue) : null;
-      if (date && Number.isNaN(date.getTime())) {
-        throw new Error(`${metric.name} needs a valid date`);
-      }
-      return {
-        metricId: metric.id,
-        order: i + 1,
-        numberValue: null,
-        dateValue: date,
-      };
-    }
-
-    return {
-      metricId: metric.id,
-      order: i + 1,
-      numberValue: row.numberValue ?? null,
-      dateValue: null,
-    };
-  });
-}
-
-/** UTC midnight, so two readings on one day are the same day. */
 function parseRecordedOn(raw: string) {
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) throw new Error("Invalid date");
-  return new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
-  );
-}
-
-/** How a reading is named in the history — the day it was taken. */
-function readingLabel(date: Date) {
-  return day(date) ?? "Reading";
-}
-
-/** A reading as its rows read on the card: one metric per line. */
-function performanceSnapshot(values: StoredValue[]): Snapshot {
-  const snapshot: Snapshot = {};
-  for (const value of values) {
-    snapshot[value.metric.name] = formatMetricValue(value.metric, value);
-  }
-  return snapshot;
-}
-
-export async function addEquityPerformanceEntry(
-  portfolioId: string,
-  input: PerformanceEntryInput,
-) {
-  const user = await requireEquityAccess();
-  const values = await preparePerformanceValues(input.values);
-  const recordedOn = parseRecordedOn(input.recordedOn);
-
-  const entry = await prisma.equityPerformanceEntry.create({
-    data: {
-      portfolioId,
-      recordedOn,
-      notes: input.notes?.trim() || null,
-      values: { create: values },
-    },
-    include: PERFORMANCE_VALUES_INCLUDE,
-  });
-
-  await logEquityChanges({
-    portfolioId,
-    userId: user.id,
-    section: "PERFORMANCE",
-    action: "created",
-    subject: readingLabel(recordedOn),
-    changes: diffSnapshots(null, performanceSnapshot(entry.values)),
-  });
-
-  revalidatePath("/dashboard/equity");
-  revalidatePath(`/dashboard/equity/${portfolioId}`);
-  return { id: entry.id };
-}
-
-/**
- * Rewrites one reading. Like the split form, this submits the finished picture
- * rather than a diff, so rows absent from it have been taken out.
- */
-export async function updateEquityPerformanceEntry(
-  entryId: string,
-  input: PerformanceEntryInput,
-) {
-  const user = await requireEquityAccess();
-  const existing = await prisma.equityPerformanceEntry.findUnique({
-    where: { id: entryId },
-    include: PERFORMANCE_VALUES_INCLUDE,
-  });
-  if (!existing) throw new Error("Reading not found");
-
-  const values = await preparePerformanceValues(input.values);
-  const recordedOn = parseRecordedOn(input.recordedOn);
-  const { portfolioId } = existing;
-
-  await prisma.$transaction([
-    prisma.equityPerformanceEntry.update({
-      where: { id: entryId },
-      data: { recordedOn, notes: input.notes?.trim() || null },
-    }),
-    prisma.equityPerformanceValue.deleteMany({ where: { entryId } }),
-    prisma.equityPerformanceValue.createMany({
-      data: values.map((v) => ({ entryId, ...v })),
-    }),
-  ]);
-
-  const after = await prisma.equityPerformanceValue.findMany({
-    where: { entryId },
-    orderBy: { order: "asc" },
-    include: { metric: { select: { name: true, type: true, unit: true } } },
-  });
-
-  await logEquityChanges({
-    portfolioId,
-    userId: user.id,
-    section: "PERFORMANCE",
-    action: "updated",
-    subject: readingLabel(recordedOn),
-    changes: [
-      ...diffSnapshots(
-        { Date: day(existing.recordedOn) },
-        { Date: day(recordedOn) },
-      ),
-      // Metrics dropped from the reading are reported as cleared, which a plain
-      // diff of the new rows alone would miss.
-      ...diffSnapshots(performanceSnapshot(existing.values), {
-        ...Object.fromEntries(
-          existing.values.map((v) => [v.metric.name, null]),
-        ),
-        ...performanceSnapshot(after),
-      }),
-    ],
-  });
-
-  revalidatePath("/dashboard/equity");
-  revalidatePath(`/dashboard/equity/${portfolioId}`);
-}
-
-export async function deleteEquityPerformanceEntry(entryId: string) {
-  const user = await requireEquityAccess();
-  const entry = await prisma.equityPerformanceEntry.delete({
-    where: { id: entryId },
-    include: { _count: { select: { values: true } } },
-  });
-
-  await logEquityEvent({
-    portfolioId: entry.portfolioId,
-    userId: user.id,
-    section: "PERFORMANCE",
-    action: "deleted",
-    subject: readingLabel(entry.recordedOn),
-    label: "Reading",
-    oldValue: `${entry._count.values} ${
-      entry._count.values === 1 ? "metric" : "metrics"
-    }`,
-  });
-
-  revalidatePath("/dashboard/equity");
-  revalidatePath(`/dashboard/equity/${entry.portfolioId}`);
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 }
 
 // ─── Team ───────────────────────────────────────────────
@@ -2168,469 +1730,402 @@ export async function deleteEquityTeamSnapshot(snapshotId: string) {
   revalidatePath(`/dashboard/equity/${snapshot.portfolioId}`);
 }
 
-// ─── Financial reports ──────────────────────────────────
+// ─── Period reports ─────────────────────────────────────
+// The financial statement and the performance report: one per period — a year
+// or a quarter — holding the figures the founders report. Every company is
+// read on the same fixed lines; the worked-out ones are computed when read
+// (src/lib/equity-financial-statement.ts, equity-performance-statement.ts),
+// never stored, so a corrected figure corrects everything standing on it.
 
-/**
- * The pack as the entry grid holds it, saved verbatim as it is typed.
- *
- * Deliberately the grid's own shape — a month string, a year, and cells keyed
- * `metricId|YYYY-MM` — rather than the shape the figures are eventually stored
- * in. A working copy has to be able to hold a half-typed date and a cell
- * reading "14,0", neither of which is a figure yet. Turning it into figures is
- * what publishing is.
- */
-export type PackDraft = {
-  reportedOn: string;
-  audited: boolean;
-  year: number;
-  cells: Record<string, string>;
-  documents: FinancialDocumentInput[];
-};
-
-/**
- * A stored draft blob, read back defensively.
- *
- * It is JSON in the database rather than columns, so nothing but this check
- * stands between a blob written by an older version of the grid and the code
- * reading it. Anything unrecognisable reads as no draft, which shows the pack
- * as published with nothing pending rather than throwing on the page.
- */
-function asPackDraft(value: unknown): PackDraft | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const raw = value as Record<string, unknown>;
-  if (typeof raw.reportedOn !== "string") return null;
-
-  const cells: Record<string, string> = {};
-  if (raw.cells && typeof raw.cells === "object" && !Array.isArray(raw.cells)) {
-    for (const [key, cell] of Object.entries(raw.cells as Record<string, unknown>)) {
-      if (typeof cell === "string") cells[key] = cell;
-    }
-  }
-
-  return {
-    reportedOn: raw.reportedOn,
-    audited: raw.audited === true,
-    year: typeof raw.year === "number" ? raw.year : new Date().getUTCFullYear(),
-    cells,
-    documents: Array.isArray(raw.documents)
-      ? (raw.documents as FinancialDocumentInput[]).filter(
-          (d) => d && typeof d.url === "string" && d.url.trim(),
-        )
-      : [],
-  };
-}
-
-/**
- * One figure in the pack. The month is what makes this different from a
- * performance reading: a pack states the same field several times, once for each
- * month it covers, so the field alone doesn't identify a figure.
- */
-type FinancialValueInput = PerformanceValueInput & {
-  month: string;
-};
-
-type FinancialDocumentInput = {
+export type ReportDocumentInput = {
   filename: string;
   url: string;
   fileSize: number | null;
   mimeType: string | null;
 };
 
-/**
- * The uploaded statements as they'll be stored. A row without an address has
- * nothing behind it — the upload is what makes the document — so it's dropped
- * rather than kept as a dead link.
- */
-function financialDocumentsData(documents: FinancialDocumentInput[]) {
-  return documents
-    .filter((d) => d.url.trim())
-    .map((d, i) => ({
-      filename: d.filename.trim() || "Document",
-      url: d.url.trim(),
-      fileSize: d.fileSize,
-      mimeType: d.mimeType,
-      order: i + 1,
-    }));
-}
+type PeriodInput = {
+  year: number;
+  /** 0 for the whole year, 1–4 for a quarter. */
+  quarter: number;
+};
 
-/**
- * A month pinned to UTC midnight on the first.
- *
- * Both the pack's date and each figure's month go through this. It is the only
- * thing making the unique constraints mean what they say: two packs "reported in
- * July" that differ by a time of day would both be stored, and the resolver
- * would then have to guess which July restated the other.
- */
-function asMonthStart(value: string, what: string): Date {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) throw new Error(`${what} needs a valid date`);
-  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
-}
-
-/**
- * A pack's date, or null while it is still being typed.
- *
- * The grid's month input reports every keystroke, so a draft legitimately holds
- * "2026-0" on the way to "2026-04". A draft saves anyway and keeps the last
- * date that parsed; publishing is where a date is insisted on.
- */
-function asMonthStartOrNull(value: string): Date | null {
-  if (!/^\d{4}-\d{2}/.test(value.trim())) return null;
-  const date = new Date(`${value.trim().slice(0, 7)}-01T00:00:00.000Z`);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-const FINANCIAL_VALUES_INCLUDE = {
-  values: {
-    orderBy: [{ month: "asc" as const }, { order: "asc" as const }],
-    include: { metric: { select: { name: true, type: true, unit: true } } },
-  },
+const REPORT_INCLUDE = {
   documents: { orderBy: { order: "asc" as const } },
 };
 
 /**
- * The pack's figures as they'll be stored. The same shape as a performance
- * reading, and refused for the same reasons — a field named twice for one month
- * is two answers to one question — with two more of its own: a field defined for
- * the other module has no business on a pack, and a calculated field is read
- * rather than entered, so there's nothing of it to store.
- *
- * A field named twice for *different* months is normal, and is the point.
+ * The uploaded documents as they'll be stored. A row without an address has
+ * nothing behind it — the upload is what makes the document — so it's dropped
+ * rather than kept as a dead link.
  */
-async function prepareFinancialValues(values: FinancialValueInput[]) {
-  const rows = values.filter((v) => v.metricId);
-  if (rows.length === 0) return [];
-
-  const withMonths = rows.map((row) => ({
-    ...row,
-    monthStart: asMonthStart(row.month, "A figure's month"),
-  }));
-
-  const seen = new Set<string>();
-  for (const row of withMonths) {
-    const key = `${row.metricId}|${row.monthStart.toISOString()}`;
-    if (seen.has(key)) {
-      throw new Error("A field can only be reported once per month in a report");
-    }
-    seen.add(key);
-  }
-
-  const ids = [...new Set(withMonths.map((v) => v.metricId))];
-  const metrics = await prisma.equityMetric.findMany({
-    where: { id: { in: ids } },
-    select: { id: true, name: true, type: true, group: true },
-  });
-  const byId = new Map(metrics.map((m) => [m.id, m]));
-
-  return withMonths.map((row, i) => {
-    const metric = byId.get(row.metricId);
-    if (!metric) throw new Error("That field no longer exists");
-    if (metric.group !== "FINANCIAL") {
-      throw new Error(`${metric.name} isn't a financial field`);
-    }
-    if (isFormulaMetric(metric.type)) {
-      throw new Error(`${metric.name} is calculated, so it can't be entered`);
-    }
-
-    if (isDateMetric(metric.type)) {
-      const date = row.dateValue ? new Date(row.dateValue) : null;
-      if (date && Number.isNaN(date.getTime())) {
-        throw new Error(`${metric.name} needs a valid date`);
-      }
-      return {
-        metricId: metric.id,
-        month: row.monthStart,
-        order: i + 1,
-        numberValue: null,
-        dateValue: date,
-      };
-    }
-
-    return {
-      metricId: metric.id,
-      month: row.monthStart,
+function reportDocumentsData(documents: ReportDocumentInput[]) {
+  return documents
+    .filter((d) => typeof d.url === "string" && d.url.trim())
+    .map((d, i) => ({
+      filename: (d.filename ?? "").trim() || "Document",
+      url: d.url.trim(),
+      fileSize: typeof d.fileSize === "number" ? d.fileSize : null,
+      mimeType: d.mimeType ?? null,
       order: i + 1,
-      numberValue: row.numberValue ?? null,
-      dateValue: null,
-    };
-  });
+    }));
 }
 
+/** The largest count the column holds — a Postgres integer. */
+const MAX_COUNT = 2_147_483_647;
 
 /**
- * Turns Prisma's P2002 into something a person can act on.
+ * The entered figures, each a finite number or null for "not reported".
  *
- * Two different unique keys can fire here — one pack per date, and one figure
- * per field per month within a pack — and they call for opposite responses, so
- * the constraint is read rather than assumed. Blaming the pack date for a
- * duplicated figure would send someone to change the one thing that was right.
+ * Checked one by one rather than trusted from the form: a NaN that slipped
+ * through would be stored as null by the driver and read as a company that
+ * didn't say, which is a different claim from the one that was typed. A count
+ * has to be a whole number, and not a negative one — there's no such thing as
+ * minus three customers.
  */
-function asDuplicatePeriodError(err: unknown): Error {
-  const meta = (err as { code?: string; meta?: { target?: unknown } })?.code === "P2002"
-    ? (err as { meta?: { target?: unknown } }).meta?.target
-    : null;
-  if (meta == null) return err as Error;
+function cleanFigures<F extends string>(
+  def: StatementDefinition<F, string>,
+  figures: Figures<F>,
+): Figures<F> {
+  const clean = {} as Figures<F>;
+  for (const key of def.figures) {
+    const line = figureLine(def, key);
+    const label = line.label;
+    const value = figures?.[key];
 
-  const target = (Array.isArray(meta) ? meta.join(",") : String(meta)).toLowerCase();
-  if (target.includes("month") || target.includes("metric")) {
-    return new Error("A field can only be reported once per month in a report");
+    if (value == null || value === ("" as unknown)) {
+      clean[key] = null;
+      continue;
+    }
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new Error(`${label} isn't a number`);
+    }
+    if (line.kind === "count") {
+      if (!Number.isInteger(value)) throw new Error(`${label} has to be a whole number`);
+      if (value < 0) throw new Error(`${label} can't be negative`);
+      if (value > MAX_COUNT) throw new Error(`${label} is too large to store`);
+    }
+    clean[key] = value;
   }
-  return new Error("A report with that date already exists — edit it instead.");
+  return clean;
+}
+
+function preparePeriod(input: PeriodInput): Period {
+  const period = { year: Number(input.year), quarter: Number(input.quarter) };
+  if (!isValidPeriod(period)) {
+    throw new Error("Pick the year, and the quarter if it's a quarterly report");
+  }
+  return period;
 }
 
 /**
- * A pack as its figures read on the card, for the history.
- *
- * Every figure is labelled with its month. Without that, a pack restating three
- * months of revenue would write three entries called "Revenue" and the history
- * would read as one number changing its mind twice.
+ * The entered figures, checked, with a report that says nothing refused: a
+ * period nobody reported on is a gap in the table, not a row of dashes.
  */
-function reportSnapshot(report: {
-  audited: boolean;
-  values: (StoredValue & { month: Date })[];
+function prepareFigures<F extends string>(
+  def: StatementDefinition<F, string>,
+  figures: Figures<F>,
+): Figures<F> {
+  const clean = cleanFigures(def, figures);
+  if (!hasAnyFigure(def, clean)) throw new Error("Enter at least one figure");
+  return clean;
+}
+
+/** "2025 report", "Q3 2025 report" — how a report is named in the history. */
+function reportLabel(period: Period) {
+  return `${periodLabel(period)} report`;
+}
+
+/**
+ * A report as its lines read, for the history — the worked-out lines too, so
+ * the log says what the margin went to and not only what was typed. Lines that
+ * stand on another period or another report are left out here: they move when
+ * that other thing moves, which isn't this report's change to log.
+ */
+type ReportRow<F extends string> = Record<F, number | null> & {
+  notes: string | null;
   documents: { filename: string }[];
-}): Snapshot {
-  const snapshot: Snapshot = { Audited: asText(report.audited) };
-  for (const value of report.values) {
-    const month = formatMonth(monthKeyOf(value.month) ?? "", true);
-    snapshot[`${value.metric.name} — ${month}`] = formatMetricValue(value.metric, value);
+};
+
+function reportSnapshot<F extends string>(
+  def: StatementDefinition<F, string>,
+  report: ReportRow<F>,
+  head: Snapshot = {},
+): Snapshot {
+  const values = def.compute(pickFigures(def, report), NO_CONTEXT);
+  const snapshot: Snapshot = { ...head };
+  for (const line of def.lines) {
+    const value = values[line.key];
+    snapshot[line.label] = value == null ? null : formatLineValue(line, value);
   }
+  snapshot["Notes"] = report.notes?.trim() || null;
   snapshot["Documents"] =
-    report.documents.length > 0
-      ? report.documents.map((d) => d.filename).join(", ")
-      : null;
+    report.documents.length > 0 ? report.documents.map((d) => d.filename).join(", ") : null;
   return snapshot;
 }
 
-/** "July 2026 report" — how a pack is named in the history. */
-function reportPackLabel(report: { reportedOn: Date }) {
-  return `${formatPackLabel(report.reportedOn)} report`;
+/** Prisma's P2002 on the period key, said in words. */
+function asDuplicatePeriodError(err: unknown, period: Period): Error {
+  if ((err as { code?: string })?.code === "P2002") {
+    return new Error(`A ${periodLabel(period)} report already exists — edit that one instead.`);
+  }
+  return err as Error;
 }
 
 /**
- * Saves the pack as it currently stands, without judging it.
+ * The project's name, typed back before a report is deleted.
  *
- * Called on a timer while somebody types, so it does the least it can: no
- * required-field check, no date check, no conversion into figures. A working
- * copy that refused to save until it was correct would lose the work it exists
- * to protect, and would refuse most of the time, since a pack is incorrect for
- * as long as it is half-entered.
- *
- * Nothing here can move a published figure. An unpublished pack has no value
- * rows at all, and a published one keeps the rows it already had — the draft
- * sits beside them until it is published over them.
- *
- * Returns the pack's id, which is how the grid learns what it has been
- * creating on the first save of a new pack.
+ * Checked here rather than trusted from the dialog, for the same reason the
+ * portfolio's own delete repeats it: a report is figures somebody had to go and
+ * ask the founders for, and nothing here re-derives them.
  */
-export async function saveEquityFinancialDraft(
-  portfolioId: string,
-  reportId: string | null,
-  draft: PackDraft,
-): Promise<{ id: string }> {
-  await requireEquityAccess();
-  const clean = asPackDraft(draft);
-  if (!clean) throw new Error("That draft can't be read");
-
-  const dated = asMonthStartOrNull(clean.reportedOn);
-
-  if (!reportId) {
-    const report = await prisma.equityFinancialReport.create({
-      data: {
-        portfolioId,
-        // A pack being entered has to sit somewhere in the list before its date
-        // is settled, so an unparsed date falls back to this month. The column
-        // is only decorative until publishing, which takes the date from the
-        // draft and is where an unusable one is refused.
-        reportedOn: dated ?? asMonthStart(new Date().toISOString(), "Today"),
-        audited: clean.audited,
-        draft: clean,
-      },
-      select: { id: true },
-    });
-    revalidatePath(`/dashboard/equity/${portfolioId}`);
-    return { id: report.id };
-  }
-
-  const existing = await prisma.equityFinancialReport.findUnique({
-    where: { id: reportId },
-    select: { id: true, portfolioId: true, publishedAt: true },
-  });
-  if (!existing || existing.portfolioId !== portfolioId) {
-    throw new Error("Report not found");
-  }
-
-  await prisma.equityFinancialReport.update({
-    where: { id: reportId },
-    data: {
-      draft: clean,
-      // A published pack keeps its filed date and audited flag until the edit
-      // is published; moving them now would change what the list and the
-      // analysis say about figures nobody has republished.
-      ...(existing.publishedAt
-        ? {}
-        : { audited: clean.audited, ...(dated ? { reportedOn: dated } : {}) }),
-    },
-  });
-
-  revalidatePath(`/dashboard/equity/${portfolioId}`);
-  return { id: reportId };
-}
-
-/**
- * Turns the working copy into the pack's figures.
- *
- * This is the only thing that writes value rows, and so the only thing the
- * analysis can see. Until it runs, a pack states nothing: a draft cannot move a
- * portfolio total, cannot restate a month, and cannot appear in a chart.
- *
- * A pack missing a figure it is supposed to report is published anyway — the
- * grid says so before the button is pressed, and refusing would leave somebody
- * holding a real pack they cannot file because the founders left a line blank.
- */
-export async function publishEquityFinancialReport(reportId: string) {
-  const user = await requireEquityAccess();
-  const existing = await prisma.equityFinancialReport.findUnique({
-    where: { id: reportId },
-    include: FINANCIAL_VALUES_INCLUDE,
-  });
-  if (!existing) throw new Error("Report not found");
-
-  const draft = asPackDraft(existing.draft);
-  if (!draft) throw new Error("There's nothing to publish");
-
-  const reportedOn = asMonthStartOrNull(draft.reportedOn);
-  if (!reportedOn) throw new Error("Set the date this report was received");
-
-  const metrics = await prisma.equityMetric.findMany({
-    where: { group: "FINANCIAL" },
-    select: { id: true, type: true },
-  });
-  const values = await prepareFinancialValues(
-    packCellsToValues(draft.cells, new Map(metrics.map((m) => [m.id, m]))),
-  );
-  if (values.length === 0) throw new Error("Fill in at least one month first");
-
-  let published;
-  try {
-    published = await prisma.equityFinancialReport.update({
-      where: { id: reportId },
-      data: {
-        reportedOn,
-        audited: draft.audited,
-        publishedAt: new Date(),
-        draft: Prisma.DbNull,
-        // The pack submits its finished picture rather than a diff, so a figure
-        // taken off it has to leave. Only this pack's rows are touched: a month
-        // another pack also states is untouched, which is the whole reason the
-        // two are separate rows.
-        values: { deleteMany: {}, create: values },
-        documents: {
-          deleteMany: {},
-          create: financialDocumentsData(draft.documents),
-        },
-      },
-      include: FINANCIAL_VALUES_INCLUDE,
-    });
-  } catch (err) {
-    throw asDuplicatePeriodError(err);
-  }
-
-  await logEquityChanges({
-    portfolioId: existing.portfolioId,
-    userId: user.id,
-    section: "FINANCIALS",
-    action: existing.publishedAt ? "updated" : "created",
-    subject: reportPackLabel(published),
-    changes: diffSnapshots(
-      existing.publishedAt ? reportSnapshot(existing) : null,
-      {
-        // Figures dropped from the pack are reported as cleared, which a plain
-        // diff of the new rows alone would miss. Keyed by field and month, the
-        // same way reportSnapshot keys them, so a month that stayed overwrites
-        // its own null rather than reading as cleared.
-        ...Object.fromEntries(
-          existing.values.map((v) => [
-            `${v.metric.name} — ${formatMonth(monthKeyOf(v.month) ?? "", true)}`,
-            null,
-          ]),
-        ),
-        ...reportSnapshot(published),
-      },
-    ),
-  });
-
-  revalidatePath("/dashboard/equity");
-  revalidatePath(`/dashboard/equity/${existing.portfolioId}`);
-}
-
-/**
- * Throws the working copy away.
- *
- * A pack that was never published goes with it — there is nothing underneath a
- * draft that was never anything else, and leaving an empty row in the list
- * would be a pack that states nothing. A published pack keeps its figures and
- * simply stops having an edit pending.
- */
-export async function discardEquityFinancialDraft(reportId: string) {
-  await requireEquityAccess();
-  const existing = await prisma.equityFinancialReport.findUnique({
-    where: { id: reportId },
-    select: { id: true, portfolioId: true, publishedAt: true },
-  });
-  if (!existing) return;
-
-  if (existing.publishedAt) {
-    await prisma.equityFinancialReport.update({
-      where: { id: reportId },
-      data: { draft: Prisma.DbNull },
-    });
-  } else {
-    await prisma.equityFinancialReport.delete({ where: { id: reportId } });
-  }
-
-  revalidatePath("/dashboard/equity");
-  revalidatePath(`/dashboard/equity/${existing.portfolioId}`);
-}
-
-/**
- * Deletes one pack, once the project's name has been typed back.
- *
- * The check is repeated here rather than trusted from the dialog, for the same
- * reason the portfolio's own delete repeats it: a pack is figures somebody had
- * to go and ask the founders for, and nothing here re-derives them. Deleting one
- * also un-restates every month it corrected, so the months it covered fall back
- * to whatever the pack before it said.
- */
-export async function deleteEquityFinancialReport(
-  reportId: string,
-  confirmName: string,
-) {
-  const user = await requireEquityAccess();
-  const existing = await prisma.equityFinancialReport.findUnique({
-    where: { id: reportId },
-    select: {
-      id: true,
-      portfolio: { select: { project: { select: { name: true } } } },
-    },
-  });
-  if (!existing) throw new Error("Report not found");
-
-  const projectName = existing.portfolio.project.name;
+function confirmProjectName(projectName: string, confirmName: string) {
   if (confirmName.trim() !== projectName) {
     throw new Error(`Type "${projectName}" exactly to delete this report`);
   }
+}
 
-  const report = await prisma.equityFinancialReport.delete({ where: { id: reportId } });
+/** Moving a report to another period is logged as a change of period. */
+function notePeriodMove(before: Snapshot, after: Snapshot, from: Period, to: Period) {
+  if (from.year !== to.year || from.quarter !== to.quarter) {
+    before["Period"] = periodLabel(from);
+    after["Period"] = periodLabel(to);
+  }
+}
+
+// ─── Financial statements ───────────────────────────────
+
+export type FinancialStatementInput = PeriodInput & {
+  audited: boolean;
+  figures: FinancialFigures;
+  notes?: string | null;
+  documents: ReportDocumentInput[];
+};
+
+function statementSnapshot(statement: ReportRow<FinancialFigureKey> & { audited: boolean }) {
+  return reportSnapshot(FINANCIAL, statement, { Audited: asText(statement.audited) });
+}
+
+/**
+ * Files a statement, or corrects one.
+ *
+ * The form submits the finished picture rather than a diff, so the documents
+ * are replaced wholesale: a file taken off the form has to leave. The figures
+ * are replaced the same way — a box cleared is a figure withdrawn, not left.
+ */
+export async function saveEquityFinancialStatement(
+  portfolioId: string,
+  statementId: string | null,
+  input: FinancialStatementInput,
+): Promise<{ id: string }> {
+  const user = await requireEquityAccess();
+  const period = preparePeriod(input);
+  const data = {
+    ...period,
+    audited: input.audited === true,
+    ...prepareFigures(FINANCIAL, input.figures),
+    notes: input.notes?.trim() || null,
+  };
+  const documents = reportDocumentsData(input.documents ?? []);
+
+  if (!statementId) {
+    let created;
+    try {
+      created = await prisma.equityFinancialStatement.create({
+        data: { portfolioId, ...data, documents: { create: documents } },
+        include: REPORT_INCLUDE,
+      });
+    } catch (err) {
+      throw asDuplicatePeriodError(err, period);
+    }
+
+    await logEquityChanges({
+      portfolioId,
+      userId: user.id,
+      section: "FINANCIALS",
+      action: "created",
+      subject: reportLabel(created),
+      changes: diffSnapshots(null, statementSnapshot(created)),
+    });
+
+    revalidatePath("/dashboard/equity");
+    revalidatePath(`/dashboard/equity/${portfolioId}`);
+    return { id: created.id };
+  }
+
+  const existing = await prisma.equityFinancialStatement.findUnique({
+    where: { id: statementId },
+    include: REPORT_INCLUDE,
+  });
+  if (!existing || existing.portfolioId !== portfolioId) throw new Error("Report not found");
+
+  let updated;
+  try {
+    updated = await prisma.equityFinancialStatement.update({
+      where: { id: statementId },
+      data: { ...data, documents: { deleteMany: {}, create: documents } },
+      include: REPORT_INCLUDE,
+    });
+  } catch (err) {
+    throw asDuplicatePeriodError(err, period);
+  }
+
+  const before = statementSnapshot(existing);
+  const after = statementSnapshot(updated);
+  notePeriodMove(before, after, existing, updated);
+
+  await logEquityChanges({
+    portfolioId,
+    userId: user.id,
+    section: "FINANCIALS",
+    action: "updated",
+    subject: reportLabel(updated),
+    changes: diffSnapshots(before, after),
+  });
+
+  revalidatePath("/dashboard/equity");
+  revalidatePath(`/dashboard/equity/${portfolioId}`);
+  return { id: updated.id };
+}
+
+/** Deletes one statement, once the project's name has been typed back. */
+export async function deleteEquityFinancialStatement(
+  statementId: string,
+  confirmName: string,
+) {
+  const user = await requireEquityAccess();
+  const existing = await prisma.equityFinancialStatement.findUnique({
+    where: { id: statementId },
+    select: { id: true, portfolio: { select: { project: { select: { name: true } } } } },
+  });
+  if (!existing) throw new Error("Report not found");
+  confirmProjectName(existing.portfolio.project.name, confirmName);
+
+  const statement = await prisma.equityFinancialStatement.delete({
+    where: { id: statementId },
+  });
+
+  await logEquityEvent({
+    portfolioId: statement.portfolioId,
+    userId: user.id,
+    section: "FINANCIALS",
+    action: "deleted",
+    subject: reportLabel(statement),
+    label: "Report",
+    oldValue: reportLabel(statement),
+  });
+
+  revalidatePath("/dashboard/equity");
+  revalidatePath(`/dashboard/equity/${statement.portfolioId}`);
+}
+
+// ─── Performance reports ────────────────────────────────
+
+export type PerformanceReportInput = PeriodInput & {
+  figures: PerformanceFigures;
+  notes?: string | null;
+  documents: ReportDocumentInput[];
+};
+
+function performanceSnapshot(report: ReportRow<PerformanceFigureKey>) {
+  return reportSnapshot(PERFORMANCE, report);
+}
+
+/** Files a performance report, or corrects one. Same rules as a statement. */
+export async function saveEquityPerformanceReport(
+  portfolioId: string,
+  reportId: string | null,
+  input: PerformanceReportInput,
+): Promise<{ id: string }> {
+  const user = await requireEquityAccess();
+  const period = preparePeriod(input);
+  const data = {
+    ...period,
+    ...prepareFigures(PERFORMANCE, input.figures),
+    notes: input.notes?.trim() || null,
+  };
+  const documents = reportDocumentsData(input.documents ?? []);
+
+  if (!reportId) {
+    let created;
+    try {
+      created = await prisma.equityPerformanceReport.create({
+        data: { portfolioId, ...data, documents: { create: documents } },
+        include: REPORT_INCLUDE,
+      });
+    } catch (err) {
+      throw asDuplicatePeriodError(err, period);
+    }
+
+    await logEquityChanges({
+      portfolioId,
+      userId: user.id,
+      section: "PERFORMANCE",
+      action: "created",
+      subject: reportLabel(created),
+      changes: diffSnapshots(null, performanceSnapshot(created)),
+    });
+
+    revalidatePath("/dashboard/equity");
+    revalidatePath(`/dashboard/equity/${portfolioId}`);
+    return { id: created.id };
+  }
+
+  const existing = await prisma.equityPerformanceReport.findUnique({
+    where: { id: reportId },
+    include: REPORT_INCLUDE,
+  });
+  if (!existing || existing.portfolioId !== portfolioId) throw new Error("Report not found");
+
+  let updated;
+  try {
+    updated = await prisma.equityPerformanceReport.update({
+      where: { id: reportId },
+      data: { ...data, documents: { deleteMany: {}, create: documents } },
+      include: REPORT_INCLUDE,
+    });
+  } catch (err) {
+    throw asDuplicatePeriodError(err, period);
+  }
+
+  const before = performanceSnapshot(existing);
+  const after = performanceSnapshot(updated);
+  notePeriodMove(before, after, existing, updated);
+
+  await logEquityChanges({
+    portfolioId,
+    userId: user.id,
+    section: "PERFORMANCE",
+    action: "updated",
+    subject: reportLabel(updated),
+    changes: diffSnapshots(before, after),
+  });
+
+  revalidatePath("/dashboard/equity");
+  revalidatePath(`/dashboard/equity/${portfolioId}`);
+  return { id: updated.id };
+}
+
+/** Deletes one performance report, once the project's name has been typed back. */
+export async function deleteEquityPerformanceReport(reportId: string, confirmName: string) {
+  const user = await requireEquityAccess();
+  const existing = await prisma.equityPerformanceReport.findUnique({
+    where: { id: reportId },
+    select: { id: true, portfolio: { select: { project: { select: { name: true } } } } },
+  });
+  if (!existing) throw new Error("Report not found");
+  confirmProjectName(existing.portfolio.project.name, confirmName);
+
+  const report = await prisma.equityPerformanceReport.delete({ where: { id: reportId } });
 
   await logEquityEvent({
     portfolioId: report.portfolioId,
     userId: user.id,
-    section: "FINANCIALS",
+    section: "PERFORMANCE",
     action: "deleted",
-    subject: reportPackLabel(report),
+    subject: reportLabel(report),
     label: "Report",
-    oldValue: reportPackLabel(report),
+    oldValue: reportLabel(report),
   });
 
   revalidatePath("/dashboard/equity");

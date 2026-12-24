@@ -44,6 +44,12 @@ export type SoundDecision = {
   reason: SoundDecisionReason;
 };
 
+function projectThreadKeyFromLinkUrl(linkUrl: string | null | undefined): string | null {
+  if (typeof linkUrl !== "string") return null;
+  const projectMatch = /\/dashboard\/projects\/([\w-]+)/.exec(linkUrl);
+  return projectMatch ? `project-${projectMatch[1]}` : null;
+}
+
 function threadKeyFromSoundPayload(payload: SoundEventPayload): string | null {
   if (payload.threadKey) return payload.threadKey;
   const tag = payload.notification?.tag;
@@ -54,11 +60,7 @@ function threadKeyFromSoundPayload(payload: SoundEventPayload): string | null {
   const linkUrl = payload.notification?.linkUrl;
   const inboxId = inboxThreadIdFromLinkUrl(linkUrl);
   if (inboxId) return inboxId;
-  if (typeof linkUrl === "string") {
-    const projectMatch = /\/dashboard\/projects\/([\w-]+)/.exec(linkUrl);
-    if (projectMatch) return `project-${projectMatch[1]}`;
-  }
-  return null;
+  return projectThreadKeyFromLinkUrl(linkUrl);
 }
 
 /**
@@ -98,7 +100,11 @@ export function decideNotificationSound(
   }
 
   const threadKey = threadKeyFromSoundPayload(payload);
-  const level = threadKey ? (ctx.threadLevels?.[threadKey] ?? "all") : "all";
+  const fallbackKey = projectThreadKeyFromLinkUrl(linkUrl);
+  const level =
+    (threadKey ? ctx.threadLevels?.[threadKey] : undefined) ??
+    (fallbackKey ? ctx.threadLevels?.[fallbackKey] : undefined) ??
+    "all";
   if (level === "none") {
     return { play: false, reason: "thread-muted" };
   }

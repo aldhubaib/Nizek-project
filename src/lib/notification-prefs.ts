@@ -81,6 +81,22 @@ export function effectiveThreadLevel(
 }
 
 /**
+ * Merges a specific thread's stored levels with its parent/fallback thread's
+ * levels (for example, `task-{id}` or `board-{id}` inheriting `project-{id}`).
+ * A user's explicit choice on the specific thread wins; otherwise the parent
+ * thread's choice applies.
+ */
+export function mergeThreadLevels(
+  primary: Map<string, ThreadNotificationLevel>,
+  fallback?: Map<string, ThreadNotificationLevel> | null,
+): Map<string, ThreadNotificationLevel> {
+  if (!fallback || fallback.size === 0) return primary;
+  const merged = new Map<string, ThreadNotificationLevel>(fallback);
+  for (const [userId, level] of primary) merged.set(userId, level);
+  return merged;
+}
+
+/**
  * Filters recipients down to those who should receive a notification of the
  * given type in the given thread, according to their stored preferences and
  * their per-thread level. Missing preference rows mean "all defaults"

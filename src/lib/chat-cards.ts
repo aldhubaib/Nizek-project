@@ -256,8 +256,6 @@ async function postIssueToProjectChat(ctx: IssueCardContext): Promise<void> {
     isClientRoom: false,
     participantIds: staffIds,
     uniqueRecipients: staffIds.filter((id) => id !== authorId),
-    // Addressed to the team, so Mentions still delivers the card. Off still mutes.
-    mentionedIds: staffIds.filter((id) => id !== authorId),
     notifyType: "message",
     ...chatPushFields({ authorName, place: project.name, message: preview }),
     url: `/dashboard/messages/project-${projectId}`,

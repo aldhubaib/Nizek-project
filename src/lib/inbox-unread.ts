@@ -136,7 +136,7 @@ export async function mentionUnreadThreadIds(userId: string): Promise<Set<string
       WHERE m."projectId" IS NOT NULL
         AND m."conversationId" IS NULL
         AND m."deletedAt" IS NULL
-        AND m.kind <> 'note_activity'
+        AND m.kind NOT IN ('note_activity', 'deadline_reminder')
         AND m."authorId" <> ${userId}
         AND m."createdAt" > c."lastReadAt"
         AND NOT EXISTS (

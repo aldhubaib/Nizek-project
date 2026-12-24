@@ -2,7 +2,6 @@
 
 import { useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import {
   DndContext,
   closestCenter,
@@ -21,7 +20,6 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  BarChart3,
   GripVertical,
   Trash2,
   Layers,
@@ -37,8 +35,8 @@ import { ProductSection } from "@/components/equity/product-section";
 import { MarketSizeSection } from "@/components/equity/market-size-section";
 import { TractionSection } from "@/components/equity/traction-section";
 import { CollapsibleCard } from "@/components/equity/collapsible-card";
-import { FinancialsAnalysis } from "@/components/equity/financials-analysis";
-import { ConfirmDeleteDialog } from "@/components/equity/confirm-delete-dialog";
+import { PeriodReportSection } from "@/components/equity/period-report-section";
+import { FINANCIAL_KIND, PERFORMANCE_KIND } from "@/components/equity/report-kinds";
 import { GrowingTextarea } from "@/components/equity/growing-textarea";
 import {
   RecordBadge,
@@ -48,7 +46,6 @@ import {
   RowActions,
 } from "@/components/equity/record-row";
 import { PortfolioMenu } from "@/components/equity/portfolio-menu";
-import { PerformanceSection } from "@/components/equity/performance-section";
 import { TeamSection } from "@/components/equity/team-section";
 import { PageHeader, PageBackButton } from "@/components/page-header";
 import { PageBreadcrumb } from "@/components/page-breadcrumb";
@@ -64,12 +61,7 @@ import {
   addEquitySet,
   updateEquitySet,
   deleteEquitySet,
-  saveEquityFinancialDraft,
-  publishEquityFinancialReport,
-  discardEquityFinancialDraft,
-  deleteEquityFinancialReport,
   type EquityHolderDTO,
-  type EquityMetricDTO,
   type EquityRoleDTO,
   type EquityPortfolioDTO,
 } from "@/actions/equity";
@@ -82,33 +74,14 @@ import {
   computeContractEndDate,
   equityLabel,
   feeStatus,
-  isFormulaMetric,
   isOngoing,
   formatContractLength,
-  formatMetricValue,
   splitTotal,
   formatPct,
   formatValuation,
   isTrancheDiluted,
   splitTranchesByDilution,
 } from "@/lib/equity-math";
-import {
-  figureAt,
-  formatMonth,
-  formatPackLabel,
-  monthColumn,
-  packCellsToValues,
-  publishedPacks,
-  resolveMonthlySeries,
-  type MetricDef,
-} from "@/lib/equity-financials";
-import {
-  MonthlyFiguresDialog,
-  emptyPackDraft,
-  packDraftToStored,
-  packToDraft,
-  type PackDraft,
-} from "@/components/equity/monthly-figures-grid";
 
 // The spin-button rules strip the steppers from every type="number" field here.
 // They're a poor fit for figures typed in full — the arrows sit over the text,
@@ -167,12 +140,10 @@ export function EquityPortfolioClient({
   portfolio,
   holders,
   roles,
-  metrics,
 }: {
   portfolio: EquityPortfolioDTO;
   holders: EquityHolderDTO[];
   roles: EquityRoleDTO[];
-  metrics: EquityMetricDTO[];
 }) {
   // Everything shown here is rolled up from the contracts and dated splits below.
   const summary = useMemo(() => computePortfolioEquity(portfolio), [portfolio]);
@@ -318,23 +289,21 @@ export function EquityPortfolioClient({
           valuation that prices it */}
         <GrantsTable portfolio={portfolio} holders={holders} roles={roles} />
 
-        {/* Packs of monthly P&L and cash as reported by the startup */}
-        <FinancialsTable
+        {/* The P&L, cash and assets by year or quarter, as the startup reported
+          them — the statement and the reports behind it */}
+        <PeriodReportSection
+          kind={FINANCIAL_KIND}
           portfolio={portfolio}
-          currency={portfolio.valuationCurrency}
-          metrics={metrics}
-        />
-
-        {/* The same figures read rather than entered: the effective monthly P&L
-          once the later reports have had their say */}
-        <FinancialsAnalysis
-          portfolio={portfolio}
-          metrics={metrics}
           currency={portfolio.valuationCurrency}
         />
 
-        {/* Dated readings of whatever this project is measured on */}
-        <PerformanceSection portfolio={portfolio} metrics={metrics} />
+        {/* Customers, transactions and markets by year or quarter, on the same
+          fixed lines for every startup */}
+        <PeriodReportSection
+          kind={PERFORMANCE_KIND}
+          portfolio={portfolio}
+          currency={portfolio.valuationCurrency}
+        />
 
         {/* Deal-level dilution schedule. Tranches now live on the equity entries
           that use them, so this only appears for older portfolio-wide rows. */}
@@ -1837,379 +1806,6 @@ function sanitizeAmount(raw: string): string {
 
 function parseAmount(raw: string | null | undefined): number {
   return parseFloat((raw ?? "").replace(/,/g, ""));
-}
-
-/** Every field the registry offers a financial report, asked for or not. */
-function financialFields(metrics: EquityMetricDTO[]) {
-  return metrics.filter((m) => m.group === "FINANCIAL");
-}
-
-
-/**
- * One pack read back month by month: what it states, plus what the calculated
- * fields work out to from it. Calculations are done here rather than stored, so
- * a corrected figure corrects everything standing on it — including the formulas
- * that stand on other formulas, which is what the recursive resolver is for.
- *
- * Figures reported against a field that has since left the registry are listed
- * after the rest. Deleting a field doesn't unmake the answers given to it, and
- * a pack that reported something should still say so.
- */
-function readPackMonths(
-  fields: EquityMetricDTO[],
-  metrics: EquityMetricDTO[],
-  pack: EquityPortfolioDTO["financialReports"][number]
-) {
-  const registry = new Map<string, MetricDef>(metrics.map((m) => [m.id, m]));
-  const values = packRowValues(pack, metrics);
-
-  // Just this pack, so a row shows what the pack itself says rather than what
-  // the project's latest figures are — a restated month is read on the pack
-  // that restated it, not on the one being looked at.
-  const series = resolveMonthlySeries([{ ...pack, values }]);
-  const onList = new Set(fields.map((f) => f.id));
-
-  const dropped = new Map<string, EquityMetricDTO | { id: string; name: string; type: string; unit: string | null }>();
-  for (const value of values) {
-    if (!onList.has(value.metricId)) dropped.set(value.metricId, value.metric);
-  }
-
-  const rows = [
-    ...fields.map((f) => ({ metric: f as MetricDef & { name: string; unit: string | null }, asked: true })),
-    ...[...dropped.values()].map((metric) => ({
-      metric: metric as MetricDef & { name: string; unit: string | null },
-      asked: false,
-    })),
-  ];
-
-  return series.months.map((month) => {
-    const column = monthColumn(
-      series,
-      registry,
-      rows.map((r) => r.metric.id),
-      month
-    );
-    return {
-      month,
-      label: formatMonth(month),
-      fields: rows.flatMap(({ metric, asked }) => {
-        const stored = figureAt(series, metric.id, month);
-        // A calculated field has no stored figure, so it reads from the column;
-        // everything else reads its own value, dates included.
-        const display = isFormulaMetric(metric.type)
-          ? formatMetricValue(metric, { numberValue: column.get(metric.id) ?? null })
-          : stored
-            ? formatMetricValue(metric, stored)
-            : "—";
-        const reported = isFormulaMetric(metric.type)
-          ? column.get(metric.id) != null
-          : stored != null;
-        // A field this pack says nothing about isn't shown at all: a month the
-        // pack didn't report a figure for is a gap, not a dash to scan past.
-        if (!reported && !asked) return [];
-        return [{ metric, reported, display }];
-      }),
-    };
-  });
-}
-
-/**
- * The figures a pack's row shows.
- *
- * A published pack shows what it published. A pack that has never been
- * published has no published figures at all, so its row is read from the
- * working copy instead — a draft somebody has spent an hour on should not read
- * as "Nothing reported" in the list.
- *
- * The draft is text, so this is also where a cell that never became a figure is
- * dropped, the same way publishing would drop it.
- */
-function packRowValues(
-  report: EquityPortfolioDTO["financialReports"][number],
-  metrics: EquityMetricDTO[]
-) {
-  if (report.publishedAt || !report.draft) return report.values;
-
-  const byId = new Map(metrics.map((m) => [m.id, m]));
-  return packCellsToValues(report.draft.cells, byId).flatMap((v) => {
-    const metric = byId.get(v.metricId);
-    return metric ? [{ ...v, metric, id: `${v.metricId}|${v.month}`, order: 0 }] : [];
-  });
-}
-
-/**
- * Every other pack except one, resolved — what a cell in that pack is up
- * against.
- *
- * Published only. A draft restates nothing, so marking a cell as superseded by
- * one would be telling somebody their figure doesn't count when it does.
- */
-function otherPacksSeries(
-  reports: EquityPortfolioDTO["financialReports"],
-  exceptId: string | null
-) {
-  return resolveMonthlySeries(
-    publishedPacks(reports)
-      .filter((r) => r.id !== exceptId)
-      .map((r) => ({
-        id: r.id,
-        reportedOn: r.reportedOn,
-        audited: r.audited,
-        values: r.values,
-      }))
-  );
-}
-
-function FinancialsTable({
-  portfolio,
-  currency,
-  metrics,
-}: {
-  portfolio: EquityPortfolioDTO;
-  currency: string;
-  metrics: EquityMetricDTO[];
-}) {
-  const router = useRouter();
-  const [adding, setAdding] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-
-  const reports = portfolio.financialReports;
-  // Every financial field in the registry, in the order the registry lists
-  // them. There is no per-project questionnaire: a field a project has nothing
-  // to say about is a blank month, which the grid already distinguishes from a
-  // reported zero.
-  const fields = financialFields(metrics);
-  const pendingDelete = reports.find((r) => r.id === deletingId) ?? null;
-  const editing = reports.find((r) => r.id === editingId) ?? null;
-
-  /**
-   * The grid's autosave. Deliberately silent — no refresh, no spinner on the
-   * page behind. It fires while somebody is mid-figure, and a page re-rendering
-   * under a grid being typed into is worse than a list that's a few seconds out
-   * of date until the pack is closed.
-   */
-  async function handleSaveDraft(reportId: string | null, draft: PackDraft) {
-    const saved = await saveEquityFinancialDraft(
-      portfolio.id,
-      reportId,
-      packDraftToStored(draft),
-    );
-    return saved.id;
-  }
-
-  // Errors are left to the dialog, which keeps them beside the box that has to
-  // be corrected instead of in an alert that closes over it.
-  async function handleDelete(reportId: string, typed: string) {
-    await deleteEquityFinancialReport(reportId, typed);
-    router.refresh();
-  }
-
-  return (
-    <CollapsibleCard
-      icon={BarChart3}
-      title="Financials"
-      summary={reports.length > 0 ? reports.length : undefined}
-      description="Each report is a pack of figures received from the founders, month by month. A later pack restates the months it covers and the earlier version stays as history. A calculated field is worked out from the figures rather than entered. Figures don't count anywhere until the report is published."
-      actions={
-        fields.length > 0 && (
-          <AddButton
-            label="Add report"
-            onClick={() => {
-              setAdding(true);
-              setEditingId(null);
-            }}
-          />
-        )
-      }
-    >
-      {fields.length === 0 ? (
-        <p className="text-s text-muted-foreground py-2">
-          Nothing to report on yet — define what a report is made of under{" "}
-          <Link href="/dashboard/equity" className="text-primary hover:underline">
-            Financials data
-          </Link>{" "}
-          first.
-        </p>
-      ) : (
-        <>
-          {reports.length > 0 && (
-            <div className="space-y-1.5 mb-3">
-              {reports.map((r) => (
-                <FinancialReportRow
-                  key={r.id}
-                  report={r}
-                  fields={fields}
-                  metrics={metrics}
-                  onEdit={() => {
-                    setEditingId(r.id);
-                    setAdding(false);
-                  }}
-                  onDelete={() => setDeletingId(r.id)}
-                />
-              ))}
-            </div>
-          )}
-
-          {adding && (
-            <MonthlyFiguresDialog
-              title={`${portfolio.project.name} — new financial report`}
-              initial={emptyPackDraft()}
-              reportId={null}
-              published={false}
-              currency={currency}
-              metrics={metrics}
-              fields={fields}
-              otherPacks={otherPacksSeries(reports, null)}
-              onSave={handleSaveDraft}
-              onPublish={publishEquityFinancialReport}
-              onDiscard={discardEquityFinancialDraft}
-              onClose={() => {
-                setAdding(false);
-                router.refresh();
-              }}
-            />
-          )}
-
-          {editing && (
-            <MonthlyFiguresDialog
-              key={editing.id}
-              title={`${portfolio.project.name} — ${formatPackLabel(editing.reportedOn)} report`}
-              initial={packToDraft(editing)}
-              reportId={editing.id}
-              published={editing.publishedAt != null}
-              currency={currency}
-              metrics={metrics}
-              fields={fields}
-              // Itself excluded: a pack doesn't restate its own figures.
-              otherPacks={otherPacksSeries(reports, editing.id)}
-              onSave={handleSaveDraft}
-              onPublish={publishEquityFinancialReport}
-              onDiscard={discardEquityFinancialDraft}
-              onClose={() => {
-                setEditingId(null);
-                router.refresh();
-              }}
-            />
-          )}
-
-          {reports.length === 0 && (
-            <p className="text-s text-muted-foreground py-2">
-              No financial reports yet.
-            </p>
-          )}
-
-          {pendingDelete && (
-            <ConfirmDeleteDialog
-              key={pendingDelete.id}
-              open
-              onOpenChange={(open) => !open && setDeletingId(null)}
-              title={`Delete the ${formatPackLabel(pendingDelete.reportedOn)} report?`}
-              description="This removes the report and every figure it stated. Any month it restated falls back to what the report before it said. Unlike a portfolio, a report doesn't go to the trash — it's gone, and the figures have to be asked for again."
-              confirmWord={portfolio.project.name}
-              confirmLabel="Delete report"
-              onConfirm={(typed) => handleDelete(pendingDelete.id, typed)}
-            />
-          )}
-        </>
-      )}
-    </CollapsibleCard>
-  );
-}
-
-function FinancialReportRow({
-  report: r,
-  fields,
-  metrics,
-  onEdit,
-  onDelete,
-}: {
-  report: EquityPortfolioDTO["financialReports"][number];
-  fields: EquityMetricDTO[];
-  metrics: EquityMetricDTO[];
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  const months = readPackMonths(fields, metrics, r);
-  const published = r.publishedAt != null;
-
-  return (
-    <RecordRow
-      title={`${formatPackLabel(r.reportedOn)} report`}
-      badges={
-        <>
-          {/* Whether the figures count comes first, ahead of whether they were
-              audited: a draft's figures are nowhere yet, which matters more
-              about a row than how well attested they are. */}
-          {!published ? (
-            <RecordBadge tone="warn">Draft</RecordBadge>
-          ) : (
-            r.draft != null && <RecordBadge tone="warn">Unpublished changes</RecordBadge>
-          )}
-          <RecordBadge tone={r.audited ? "good" : "neutral"}>
-            {r.audited ? "Audited" : "Unaudited"}
-          </RecordBadge>
-        </>
-      }
-      // Which months it covers, rather than a figure from one of them: a pack of
-      // seven months has no single headline number, and picking one would read
-      // as the pack's total.
-      meta={
-        months.length === 0
-          ? "Nothing reported"
-          : months.length === 1
-            ? months[0].label
-            : `${months.length} months · ${months[0].label} to ${months[months.length - 1].label}`
-      }
-      actions={
-        <RowActions
-          label="Report options"
-          onEdit={onEdit}
-          onDelete={onDelete}
-        />
-      }
-    >
-      {months.map((month) => (
-        <div key={month.month} className="mb-2 last:mb-0">
-          <div className="mb-1 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-            {month.label}
-          </div>
-          <RecordDetails>
-            {month.fields.map((f) => (
-              <RecordDetail key={f.metric.id} label={f.metric.name} value={f.display} />
-            ))}
-          </RecordDetails>
-        </div>
-      ))}
-      <RecordDetails>
-        {r.documents.length > 0 && (
-          <RecordDetail
-            label="Documents"
-            span
-            value={
-              <span className="flex flex-wrap gap-x-3 gap-y-1">
-                {r.documents.map((doc) => (
-                  <a
-                    key={doc.id}
-                    href={doc.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-xs text-foreground no-underline hover:underline"
-                  >
-                    <Paperclip
-                      className="w-3 h-3 text-muted-foreground"
-                      strokeWidth={1.5}
-                    />
-                    {doc.filename}
-                  </a>
-                ))}
-              </span>
-            }
-          />
-        )}
-      </RecordDetails>
-    </RecordRow>
-  );
 }
 
 function TranchesTable({
