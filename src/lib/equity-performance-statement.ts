@@ -1,7 +1,8 @@
 // The performance report every portfolio company is read on.
 //
 // Seven figures are entered — the customer counts, transactions, what was
-// spent acquiring customers, and how many markets the company is in — and four
+// spent acquiring customers, and how many markets the company is in, which is
+// picked as countries and regions (src/lib/markets.ts) and counted — and four
 // lines are worked out from them: customer growth and retention against the
 // period before, the cost of acquiring a customer, and the revenue each
 // customer brought in, which reads revenue off the financial statement for the
@@ -102,7 +103,7 @@ const LINES: readonly StatementLine<PerformanceLineKey>[] = [
     key: "activeMarkets",
     label: "Active Markets",
     kind: "count",
-    hint: "Countries or cities the company sells in at the end of the period",
+    hint: "The countries the company sells in at the end of the period — picked one by one, or as a region such as the GCC, which counts as each of its countries",
   },
 ];
 
@@ -141,11 +142,3 @@ export const PERFORMANCE = defineStatement<PerformanceFigureKey, PerformanceLine
     };
   },
 });
-
-/** The customer counts, the lines worth drawing together on one axis. */
-export const PERFORMANCE_CHART_LINES: PerformanceLineKey[] = [
-  "totalCustomers",
-  "activeCustomers",
-  "payingCustomers",
-  "newCustomers",
-];

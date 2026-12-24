@@ -27,6 +27,7 @@ import {
   type PerformanceFigures,
 } from "@/lib/equity-performance-statement";
 import { isCountryCode } from "@/lib/countries";
+import { countMarkets, isMarketCode, marketsText, normalizeMarkets } from "@/lib/markets";
 import { formatMarketAmount } from "@/lib/market-size";
 import { addToTrash } from "@/lib/trash";
 import {
@@ -73,6 +74,15 @@ function pickFigures<F extends string>(
   row: Record<F, number | null>,
 ): Figures<F> {
   return Object.fromEntries(def.figures.map((key) => [key, row[key]])) as Figures<F>;
+}
+
+/**
+ * A performance report's Active Markets: how many countries its markets list
+ * covers, or, where nothing was picked, the count typed before there was a
+ * list. Null is a report that said nothing about markets.
+ */
+function activeMarketsOf(report: { markets: string[]; activeMarkets: number | null }) {
+  return report.markets.length > 0 ? countMarkets(report.markets) : report.activeMarkets;
 }
 
 function serializeDocument(d: {
@@ -259,6 +269,7 @@ function serialize(p: {
     payingCustomers: number | null;
     newCustomers: number | null;
     transactions: number | null;
+    markets: string[];
     activeMarkets: number | null;
     acquisitionSpend: number | null;
     notes: string | null;
@@ -414,11 +425,15 @@ function serialize(p: {
       updatedAt: s.updatedAt.toISOString(),
       documents: s.documents.map(serializeDocument),
     })),
+    // Active Markets is the markets list counted, not the stored number: the
+    // number is the count as typed before there was a list, and stands only
+    // where the list is empty.
     performanceReports: p.performanceReports.map((r) => ({
       id: r.id,
       year: r.year,
       quarter: r.quarter,
-      figures: pickFigures(PERFORMANCE, r),
+      figures: { ...pickFigures(PERFORMANCE, r), activeMarkets: activeMarketsOf(r) },
+      markets: r.markets,
       notes: r.notes,
       updatedAt: r.updatedAt.toISOString(),
       documents: r.documents.map(serializeDocument),
@@ -2023,15 +2038,46 @@ export async function deleteEquityFinancialStatement(
 
 export type PerformanceReportInput = PeriodInput & {
   figures: PerformanceFigures;
+  /** Country and region codes (src/lib/markets.ts); what Active Markets is counted from. */
+  markets?: string[];
   notes?: string | null;
   documents: ReportDocumentInput[];
 };
 
-function performanceSnapshot(report: ReportRow<PerformanceFigureKey>) {
-  return reportSnapshot(PERFORMANCE, report);
+/**
+ * The picked markets, checked: every code has to be a country or a region on
+ * the list, because an unknown one would be stored and then count for nothing.
+ */
+function cleanMarkets(raw: unknown): string[] {
+  if (raw == null) return [];
+  if (!Array.isArray(raw)) throw new Error("Markets have to be a list of countries or regions");
+  const codes = raw.map((code) => (typeof code === "string" ? code.trim().toUpperCase() : ""));
+  const unknown = codes.find((code) => !isMarketCode(code));
+  if (unknown != null) throw new Error(`"${unknown}" isn't a country or region on the list`);
+  return normalizeMarkets(codes);
 }
 
-/** Files a performance report, or corrects one. Same rules as a statement. */
+type PerformanceRow = ReportRow<PerformanceFigureKey> & { markets: string[] };
+
+/** The report's lines, with the markets behind Active Markets named right after it. */
+function performanceSnapshot(report: PerformanceRow): Snapshot {
+  const lines = reportSnapshot(PERFORMANCE, { ...report, activeMarkets: activeMarketsOf(report) });
+  const snapshot: Snapshot = {};
+  for (const [label, value] of Object.entries(lines)) {
+    snapshot[label] = value;
+    if (label === PERFORMANCE.line.activeMarkets.label) {
+      snapshot["Markets"] = report.markets.length > 0 ? marketsText(report.markets) : null;
+    }
+  }
+  return snapshot;
+}
+
+/**
+ * Files a performance report, or corrects one. Same rules as a statement, and
+ * Active Markets is the picked list counted here rather than taken from the
+ * form; a typed number only stands where nothing was picked, which is a report
+ * from before the markets were a list.
+ */
 export async function saveEquityPerformanceReport(
   portfolioId: string,
   reportId: string | null,
@@ -2039,9 +2085,14 @@ export async function saveEquityPerformanceReport(
 ): Promise<{ id: string }> {
   const user = await requireEquityAccess();
   const period = preparePeriod(input);
+  const markets = cleanMarkets(input.markets);
   const data = {
     ...period,
-    ...prepareFigures(PERFORMANCE, input.figures),
+    ...prepareFigures(PERFORMANCE, {
+      ...input.figures,
+      activeMarkets: markets.length > 0 ? countMarkets(markets) : (input.figures?.activeMarkets ?? null),
+    }),
+    markets,
     notes: input.notes?.trim() || null,
   };
   const documents = reportDocumentsData(input.documents ?? []);

@@ -1503,14 +1503,24 @@ model EquityPerformanceReport {
   year    Int
   quarter Int @default(0)
 
-  // Counts — at the end of the period for the base and the markets, during it
-  // for the rest. Null is "not reported", which reads as a blank line.
+  // Counts — at the end of the period for the base, during it for the rest.
+  // Null is "not reported", which reads as a blank line.
   totalCustomers  Int?
   activeCustomers Int?
   payingCustomers Int?
   newCustomers    Int?
   transactions    Int?
-  activeMarkets   Int?
+
+  // The markets the company sells in at the end of the period, as codes: ISO
+  // 3166-1 alpha-2 for a country, a word such as GCC for a region that stands
+  // for its member countries (src/lib/markets.ts). The Active Markets figure
+  // is the number of countries this covers, worked out when read.
+  markets String[]
+
+  // The Active Markets count: as typed before the markets were picked from a
+  // list, and since then the list's count written alongside it. Read only
+  // where markets is empty; dropped on the second push (prisma/migrations-next).
+  activeMarkets Int?
 
   // In the portfolio's valuationCurrency: sales and marketing spend for the
   // period, what CAC is worked out from.

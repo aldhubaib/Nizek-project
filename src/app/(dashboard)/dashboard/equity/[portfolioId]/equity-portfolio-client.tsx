@@ -81,6 +81,7 @@ import {
   formatValuation,
   isTrancheDiluted,
   splitTranchesByDilution,
+  vestedShare,
 } from "@/lib/equity-math";
 
 // The spin-button rules strip the steppers from every type="number" field here.
@@ -147,6 +148,10 @@ export function EquityPortfolioClient({
 }) {
   // Everything shown here is rolled up from the contracts and dated splits below.
   const summary = useMemo(() => computePortfolioEquity(portfolio), [portfolio]);
+  // Vesting as progress toward the stake, 0–100%, with what it comes to
+  // underneath while it's partway — not a second percentage of the company.
+  const vestedPct = vestedShare(summary.vested, summary.held);
+  const partlyVested = vestedPct != null && vestedPct > 0 && vestedPct < 100;
   const currentPct = summary.held;
   const signedCount = portfolio.contracts.filter((c) => c.signed).length;
   const latestSet = useMemo(() => currentSet(portfolio.sets), [portfolio.sets]);
@@ -205,8 +210,13 @@ export function EquityPortfolioClient({
               Vested as of today
             </p>
             <p className="text-l font-semibold text-primary tabular-nums">
-              {formatPct(summary.vested)}
+              {formatPct(vestedPct)}
             </p>
+            {partlyVested && (
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {formatPct(summary.vested)} of our {formatPct(summary.held)}
+              </p>
+            )}
           </div>
           <div className="app-card rounded-xl border border-border bg-card px-3.5 py-3">
             <p className="text-xs text-muted-foreground mb-1">Contracts</p>

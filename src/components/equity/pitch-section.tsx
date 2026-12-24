@@ -122,22 +122,27 @@ export const PITCH_SECTIONS: Record<string, SectionSpec> = {
     emptyLabel: "No validation figures yet.",
     noun: ["source", "sources"],
   },
+  // The same two boxes as Competitive advantage: what the line is, and how it
+  // works in words. A fee, a commission and a run rate all fit a sentence;
+  // they never fit one number box.
   BUSINESS_MODEL: {
     id: "BUSINESS_MODEL",
     title: "Business model",
-    description:
-      "How the money is made, a line at a time. The scale is picked rather than typed, so a fee and a run rate can be told apart.",
-    grid: "@md/card:grid-cols-[minmax(0,1fr)_9rem_9rem_7rem_1.75rem]",
+    description: "How the money is made, a line at a time: what is charged, and how.",
+    grid: "@md/card:grid-cols-[12rem_minmax(0,1fr)_1.75rem]",
     fields: [
       {
         key: "heading",
-        label: "Title",
+        label: "Revenue stream",
         placeholder: "Subscription fees",
         kind: "text",
       },
-      { key: "value", label: "Number", placeholder: "25", kind: "number" },
-      { key: "unit", label: "Unit", kind: "unit" },
-      { key: "currency", label: "Currency", kind: "currency" },
+      {
+        key: "body",
+        label: "How it works",
+        placeholder: "25 KWD a month per active host, billed in advance",
+        kind: "text",
+      },
     ],
     addLabel: "Add a line",
     emptyLabel: "Nothing on the business model yet.",
@@ -798,8 +803,11 @@ function PitchSectionForm({
   onDone: () => void;
   onCancel: () => void;
 }) {
+  // A new row starts on the portfolio's currency only where it has a box to
+  // show it in; a row of words shouldn't carry a currency nobody picked.
+  const seed = spec.fields.some((f) => f.kind === "currency") ? currency : "";
   const [rows, setRows] = useState<ItemDraft[]>(() =>
-    saved.length > 0 ? saved.map(itemToDraft) : [emptyItem(currency)],
+    saved.length > 0 ? saved.map(itemToDraft) : [emptyItem(seed)],
   );
 
   async function save() {
@@ -824,7 +832,7 @@ function PitchSectionForm({
         spec={spec}
         rows={rows}
         setRows={setRows}
-        currency={currency}
+        currency={seed}
       />
       {spec.sharesTotal && <ShareTally rows={rows} />}
       <FormButtons
