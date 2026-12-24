@@ -902,6 +902,8 @@ export async function moveBoardRecordToStage(
         title: `${loaded.title} moved to ${destName}`,
         body: transition?.name ?? destName,
         linkUrl: `/dashboard/projects/${projectId}/board/${recordId}`,
+        threadKey: `project-${projectId}`,
+        mentionedIds: [],
       });
     }
 

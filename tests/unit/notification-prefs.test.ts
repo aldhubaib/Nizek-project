@@ -8,6 +8,7 @@ import {
   effectiveThreadLevel,
   filterRecipientsByPreferences,
   isThreadNotificationLevel,
+  mergeThreadLevels,
   typeAllowedByPreferences,
   type PreferenceFlags,
   type ThreadNotificationLevel,
@@ -207,5 +208,31 @@ describe("filterRecipientsByPreferences", () => {
       levelsByUser: levels({ silenced: "none", both: "none" }),
     });
     expect(out).toEqual(["clean"]);
+  });
+
+  it("inherits parent project level for task sub-threads when no task level is set", () => {
+    const merged = mergeThreadLevels(
+      levels({ overrideAll: "all" }),
+      levels({ mentionsOnly: "mentions", muted: "none", overrideAll: "mentions" }),
+    );
+    const powMessage = filterRecipientsByPreferences({
+      recipientIds: ["mentionsOnly", "muted", "overrideAll", "defaultAll"],
+      type: "message",
+      threadKey: "task-42",
+      prefsByUser: new Map(),
+      levelsByUser: merged,
+      mentionedIds: [],
+    });
+    expect(powMessage).toEqual(["overrideAll", "defaultAll"]);
+
+    const mentionedInTask = filterRecipientsByPreferences({
+      recipientIds: ["mentionsOnly", "muted"],
+      type: "message",
+      threadKey: "task-42",
+      prefsByUser: new Map(),
+      levelsByUser: merged,
+      mentionedIds: ["mentionsOnly", "muted"],
+    });
+    expect(mentionedInTask).toEqual(["mentionsOnly"]);
   });
 });

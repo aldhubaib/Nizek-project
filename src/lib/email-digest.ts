@@ -37,7 +37,23 @@ async function levelFor(userId: string, threadKey: string): Promise<ThreadNotifi
     where: { userId_threadKey: { userId, threadKey } },
     select: { level: true },
   });
-  return row && isThreadNotificationLevel(row.level) ? row.level : defaultThreadLevel(threadKey);
+  if (row && isThreadNotificationLevel(row.level)) return row.level;
+  if (threadKey.startsWith("task-")) {
+    const task = await prisma.task.findUnique({
+      where: { id: threadKey.slice(5) },
+      select: { projectId: true },
+    });
+    if (task?.projectId) {
+      const projectRow = await prisma.threadNotificationPref.findUnique({
+        where: { userId_threadKey: { userId, threadKey: `project-${task.projectId}` } },
+        select: { level: true },
+      });
+      if (projectRow && isThreadNotificationLevel(projectRow.level)) {
+        return projectRow.level;
+      }
+    }
+  }
+  return defaultThreadLevel(threadKey);
 }
 
 /** Human name of the thread for the subject line. */

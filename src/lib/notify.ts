@@ -5,6 +5,7 @@ import { userChannel, NOTIFICATION_NEW } from "@/lib/channels";
 import {
   filterRecipientsByPreferences,
   isThreadNotificationLevel,
+  mergeThreadLevels,
   type PreferenceFlags,
   type ThreadNotificationLevel,
 } from "@/lib/notification-prefs";
@@ -22,6 +23,11 @@ type NotifyInput = {
   tag?: string | null;
   /** Thread identity ("task-{id}" | "conv-{id}" | "project-{id}") for level filtering. */
   threadKey?: string | null;
+  /**
+   * Parent thread key to inherit when a user has no explicit level on
+   * `threadKey` (e.g. `task-{id}` or `board-{id}` inheriting `project-{id}`).
+   */
+  fallbackThreadKey?: string | null;
   /**
    * Who the message names (@mention, @all, reply target). Recipients whose
    * level for the thread is "mentions" are notified only if listed here.
@@ -43,18 +49,28 @@ export type CreatedNotification = {
   createdAt: Date;
 };
 
-/** Stored per-thread levels for these users (absent = thread default). */
+/** Stored per-thread levels for these users (absent = fallback thread, then default). */
 export async function loadThreadLevels(
   userIds: string[],
   threadKey: string,
+  fallbackThreadKey?: string | null,
 ): Promise<Map<string, ThreadNotificationLevel>> {
+  const keys =
+    fallbackThreadKey && fallbackThreadKey !== threadKey
+      ? [threadKey, fallbackThreadKey]
+      : [threadKey];
   const rows = await prisma.threadNotificationPref.findMany({
-    where: { userId: { in: userIds }, threadKey },
-    select: { userId: true, level: true },
+    where: { userId: { in: userIds }, threadKey: { in: keys } },
+    select: { userId: true, threadKey: true, level: true },
   });
-  const map = new Map<string, ThreadNotificationLevel>();
-  for (const r of rows) if (isThreadNotificationLevel(r.level)) map.set(r.userId, r.level);
-  return map;
+  const primary = new Map<string, ThreadNotificationLevel>();
+  const fallback = new Map<string, ThreadNotificationLevel>();
+  for (const r of rows) {
+    if (!isThreadNotificationLevel(r.level)) continue;
+    if (r.threadKey === threadKey) primary.set(r.userId, r.level);
+    else fallback.set(r.userId, r.level);
+  }
+  return mergeThreadLevels(primary, fallback);
 }
 
 /**
@@ -72,18 +88,24 @@ export async function resolveNotifiableRecipients(input: {
   recipientIds: string[];
   type: string;
   threadKey?: string | null;
+  fallbackThreadKey?: string | null;
   mentionedIds?: string[] | null;
 }): Promise<string[]> {
   const unique = [...new Set(input.recipientIds)].filter(Boolean);
   if (unique.length === 0) return [];
-  if (!input.threadKey) return unique;
+  const effectiveKey = input.threadKey ?? input.fallbackThreadKey ?? null;
+  if (!effectiveKey) return unique;
 
   try {
-    const levelsByUser = await loadThreadLevels(unique, input.threadKey);
+    const levelsByUser = await loadThreadLevels(
+      unique,
+      effectiveKey,
+      input.threadKey ? input.fallbackThreadKey : null,
+    );
     return filterRecipientsByPreferences({
       recipientIds: unique,
       type: input.type,
-      threadKey: input.threadKey,
+      threadKey: effectiveKey,
       // Empty map => everyone gets DEFAULT_PREFERENCES (all types on).
       prefsByUser: new Map<string, PreferenceFlags>(),
       levelsByUser,
@@ -99,7 +121,7 @@ export async function resolveNotifiableRecipients(input: {
     return filterRecipientsByPreferences({
       recipientIds: unique,
       type: input.type,
-      threadKey: input.threadKey,
+      threadKey: effectiveKey,
       prefsByUser: new Map<string, PreferenceFlags>(),
       mentionedIds: input.mentionedIds ?? [],
     });
@@ -122,6 +144,7 @@ async function createNotifications(
     recipientIds: input.recipientIds,
     type: input.type,
     threadKey: input.threadKey,
+    fallbackThreadKey: input.fallbackThreadKey,
     mentionedIds: input.mentionedIds,
   });
   if (recipients.length === 0) return [];
