@@ -28,6 +28,7 @@ import {
   isTrancheDiluted,
   liveStatus,
   summarisePortfolios,
+  vestedShare,
 } from "@/lib/equity-math";
 import type { ReportVariant } from "@/app/equity-report/report-variant";
 
@@ -154,8 +155,8 @@ export function PortfolioSummary({
         />
         <Stat
           icon={CheckCircle2}
-          label="Total equity vested"
-          value={formatPct(summary.vestedPct)}
+          label="Of it vested"
+          value={formatPct(summary.vestedShare)}
         />
         {showContractStatus && (
           <Stat
@@ -241,7 +242,7 @@ export function AllProjectsTable({
                 <td className={tdCls}>{p.project.name}</td>
                 <td className={tdCls}>{structureLabel(latest?.grants ?? [])}</td>
                 <td className={tdCls}>{formatPct(held)}</td>
-                <td className={tdCls}>{formatPct(vested)}</td>
+                <td className={tdCls}>{formatPct(vestedShare(vested, held))}</td>
                 {showContractStatus && (
                   <td className={tdCls}>
                     {p.contracts.filter((c) => c.signed).length || "—"}
@@ -279,7 +280,8 @@ export function PortfolioSection({
   const showContractStatus = variant === "nizek";
   const currency = portfolio.valuationCurrency;
   // The first split is what we were granted, the latest is what we hold, and
-  // vesting is measured against the latter.
+  // vesting is measured against the latter — shown as how far it has come,
+  // 0–100%, while the worth below is the vested part of the stake priced.
   const { granted, held, vested: vestedHeld } = computePortfolioEquity(portfolio);
   const diluted = held !== granted;
   const latest = currentSet(portfolio.sets);
@@ -337,7 +339,7 @@ export function PortfolioSection({
         <Stat
           icon={CheckCircle2}
           label="Vested today"
-          value={formatPct(vestedHeld)}
+          value={formatPct(vestedShare(vestedHeld, held))}
         />
         <Stat
           icon={Coins}
@@ -419,7 +421,8 @@ export function PortfolioSection({
                 </span>
                 <span className="text-xs text-white/70 tabular-nums whitespace-nowrap">
                   {formatPct(g.equityPct)} granted
-                  {grantVested != null && ` · ${formatPct(grantVested)} vested`}
+                  {grantVested != null &&
+                    ` · ${formatPct(vestedShare(grantVested, g.equityPct))} vested`}
                 </span>
               </div>
 

@@ -227,6 +227,21 @@ export function computePortfolioEquity(
   return { granted: granted ?? held, held: held ?? granted, vested };
 }
 
+/**
+ * How far vesting has come, as a share of the stake it's vesting toward: 0%
+ * on the first day, 100% once every row has vested. This is the figure shown
+ * beside our equity — "20% held, 50% vested" — where the vested percentage of
+ * the company read as a second, smaller stake. Kept to one decimal; null where
+ * there's no stake to measure against.
+ */
+export function vestedShare(
+  vested: number | null | undefined,
+  held: number | null | undefined,
+): number | null {
+  if (vested == null || held == null || held <= 0) return null;
+  return Math.min(100, Math.round((vested / held) * 1000) / 10);
+}
+
 /** Everything a split allocates, which the form holds to exactly 100%. */
 export function splitTotal(grants: SetGrantEntry[]): number {
   return grants.reduce((sum, g) => sum + g.equityPct, 0);
@@ -376,7 +391,8 @@ export type EquitySummary = {
   grantedPct: number | null;
   /** What we hold today, per the latest split. */
   currentPct: number | null;
-  vestedPct: number | null;
+  /** How much of what we hold has vested, 0–100%, across every company. */
+  vestedShare: number | null;
   portfolioValuation: number | null;
   currentEquityValue: number | null;
   /** The shared currency of the money totals, or null when they can't be added. */
@@ -449,7 +465,9 @@ export function summarisePortfolios(
     valuedCompanies,
     grantedPct: hasGrants ? grantedTotal : null,
     currentPct: hasGrants ? currentTotal : null,
-    vestedPct: hasGrants ? vestedTotal : null,
+    // Weighted by stake: a big holding half-vested moves this more than a
+    // small one fully vested, which is how much of what we hold is ours yet.
+    vestedShare: hasGrants ? vestedShare(vestedTotal, currentTotal) : null,
     portfolioValuation: comparable ? valuationTotal : null,
     currentEquityValue: comparable ? equityValueTotal : null,
     currency: comparable ? [...currencies][0] : null,

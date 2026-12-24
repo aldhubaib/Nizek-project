@@ -15,7 +15,7 @@ import {
   type EquityPortfolioDTO,
   type EquityRoleDTO,
 } from "@/actions/equity";
-import { computePortfolioEquity, currentSet, formatPct } from "@/lib/equity-math";
+import { computePortfolioEquity, currentSet, formatPct, vestedShare } from "@/lib/equity-math";
 import { EquityRegistryManager } from "@/components/equity/equity-registry-manager";
 import { CrossProjectStatements } from "@/components/equity/cross-project-statements";
 import { FINANCIAL_KIND, PERFORMANCE_KIND } from "@/components/equity/report-kinds";
@@ -175,7 +175,7 @@ export function EquityPageClient({
                   <div className="rounded-lg bg-muted/40 px-2.5 py-2">
                     <p className="text-xs text-muted-foreground mb-0.5">Vested</p>
                     <p className="text-s font-semibold text-primary tabular-nums">
-                      {formatPct(vested)}
+                      {formatPct(vestedShare(vested, held))}
                     </p>
                   </div>
                   <div className="rounded-lg bg-muted/40 px-2.5 py-2">

@@ -65,6 +65,7 @@ import {
   formatValuation,
   liveStatus,
   ourPctIn,
+  vestedShare,
 } from "@/lib/equity-math";
 import {
   PERIOD_WORD,
@@ -1280,7 +1281,7 @@ export function PortfolioPitch({ portfolio }: { portfolio: EquityPortfolioDTO })
                   <HeadlineStat
                     icon={CheckCircle2}
                     label="Vested"
-                    value={formatPct(vested)}
+                    value={formatPct(vestedShare(vested, held))}
                   />
                 </div>
               )}
@@ -1350,6 +1351,10 @@ function Hero({
   currency: string;
 }) {
   const live = portfolio.liveDate ? liveStatus(portfolio.liveDate) : null;
+  // Vesting reads as progress toward the stake, not as a second stake: "20%
+  // held, 50% vested", with what that comes to underneath while it's partway.
+  const vestedPct = vestedShare(vested, held);
+  const partlyVested = vestedPct != null && vestedPct > 0 && vestedPct < 100;
 
   return (
     <div className="relative overflow-hidden rounded-2xl border border-border bg-card/40 px-6 py-7 sm:px-7">
@@ -1410,7 +1415,8 @@ function Hero({
         <HeadlineStat
           icon={CheckCircle2}
           label="Vested"
-          value={formatPct(vested)}
+          value={formatPct(vestedPct)}
+          sub={partlyVested ? `${formatPct(vested)} of our ${formatPct(held)}` : undefined}
         />
         <HeadlineStat
           icon={Coins}

@@ -6,7 +6,9 @@ import {
   formatContractLength,
   isOngoing,
   lengthInMonths,
+  summarisePortfolios,
   vestedForGrant,
+  vestedShare,
 } from "@/lib/equity-math";
 
 const NOW = new Date("2026-08-03T00:00:00.000Z");
@@ -140,5 +142,50 @@ describe("computePortfolioEquity with a mix of contracts", () => {
     });
 
     expect(vested).toBe(20);
+  });
+});
+
+// The vested figure shown beside our equity: how far vesting has come toward
+// the stake, 0–100%, rather than a second percentage of the company.
+describe("vestedShare", () => {
+  it("reads a fully vested stake as 100% and a half-vested one as 50%", () => {
+    expect(vestedShare(20, 20)).toBe(100);
+    expect(vestedShare(10, 20)).toBe(50);
+    expect(vestedShare(0, 20)).toBe(0);
+  });
+
+  it("keeps one decimal and never passes 100", () => {
+    expect(vestedShare(6.6667, 20)).toBe(33.3);
+    expect(vestedShare(20.0001, 20)).toBe(100);
+  });
+
+  it("has nothing to say without a stake to measure against", () => {
+    expect(vestedShare(null, 20)).toBeNull();
+    expect(vestedShare(5, null)).toBeNull();
+    expect(vestedShare(0, 0)).toBeNull();
+  });
+
+  it("weights the portfolio figure by stake", () => {
+    const summary = summarisePortfolios(
+      [
+        // 20 held, all vested under the ongoing contract.
+        {
+          contracts: [{ ...ONGOING, signed: true }],
+          sets: [{ effectiveOn: "2026-01-01T00:00:00.000Z", grants: [{ equityPct: 20, contractId: "c-ongoing" }] }],
+          liveDate: null,
+          valuationCurrency: "KWD",
+        },
+        // 10 held, none vested yet.
+        {
+          contracts: [{ ...FIXED, signed: true, startDate: "2030-01-01", endDate: "2031-01-01" }],
+          sets: [{ effectiveOn: "2026-01-01T00:00:00.000Z", grants: [{ equityPct: 10, contractId: "c-fixed" }] }],
+          liveDate: null,
+          valuationCurrency: "KWD",
+        },
+      ],
+      NOW,
+    );
+    expect(summary.currentPct).toBe(30);
+    expect(summary.vestedShare).toBe(66.7);
   });
 });
