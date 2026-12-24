@@ -5,6 +5,8 @@ import { createPortal } from "react-dom";
 import {
   AlertCircle,
   AlignLeft,
+  ArrowDownRight,
+  ArrowUpRight,
   CheckCircle2,
   Coins,
   ExternalLink,
@@ -52,6 +54,7 @@ import {
   FINANCIAL_KIND,
   PERFORMANCE_KIND,
   type ReportKind,
+  type ReportTile,
 } from "@/components/equity/report-kinds";
 import {
   computePortfolioEquity,
@@ -68,8 +71,12 @@ import {
   defaultPeriodType,
   formatGrowth,
   formatLineValue,
+  formatLineValueShort,
   formatMoney,
   statementTable,
+  summarizeGrowth,
+  type StatementLine,
+  type StatementTable as StatementTableData,
 } from "@/lib/equity-statement";
 
 /**
@@ -362,14 +369,70 @@ function HeadlineStat({
 }
 
 /**
- * One kind of period report — the financial statement or the performance
- * report — as the deck tells it: the table by year where there are yearly
- * reports, otherwise by quarter; the kind's lines drawn across the periods;
- * and the documents the figures were read from. Years and quarters are never
- * mixed in one table: a year is not the sum of its quarters once balances are
- * in it.
+ * A line's latest figure, headlined, with how it got there underneath: the
+ * move since the period before as an arrow and a few words, coloured by
+ * whether the move was good for this line. A turn across zero is words only
+ * — "Turned profitable in 2026" says more than any arrow.
  */
-function PeriodReportDeck<F extends string, L extends string>({
+function ReportTileCard<L extends string>({
+  tile,
+  table,
+}: {
+  tile: ReportTile<L> & { line: StatementLine<L> };
+  table: StatementTableData<unknown, L>;
+}) {
+  const latest = table.columns[table.columns.length - 1];
+  const value = latest?.values[tile.key] ?? null;
+  const label =
+    typeof tile.label === "string"
+      ? tile.label
+      : (tile.label?.[table.type] ?? tile.line.label);
+  const summary =
+    value == null
+      ? { text: "Not reported", moved: null, turned: false }
+      : summarizeGrowth(tile.line, table);
+  const good =
+    summary.moved == null || summary.moved === 0
+      ? null
+      : (summary.moved > 0) === ((tile.goodWhen ?? "up") === "up");
+
+  return (
+    <div className="app-card rounded-xl border border-border/60 bg-muted/20 px-4 py-4">
+      <p className="text-xs uppercase tracking-[0.1em] text-muted-foreground truncate">{label}</p>
+      <p className="mt-2.5 text-xl font-semibold text-foreground tabular-nums leading-none">
+        {formatLineValueShort(tile.line, value)}
+      </p>
+      <p
+        className={cn(
+          "mt-2.5 flex items-center gap-0.5 text-xs tabular-nums",
+          good == null
+            ? "text-muted-foreground/70"
+            : good
+              ? "font-medium text-success"
+              : "font-medium text-destructive",
+        )}
+      >
+        {summary.moved === 1 && !summary.turned && (
+          <ArrowUpRight className="w-3 h-3 shrink-0" strokeWidth={2} />
+        )}
+        {summary.moved === -1 && !summary.turned && (
+          <ArrowDownRight className="w-3 h-3 shrink-0" strokeWidth={2} />
+        )}
+        <span className="truncate">{summary.text}</span>
+      </p>
+    </div>
+  );
+}
+
+/**
+ * One kind of period report — the financial statement or the performance
+ * report — as the deck tells it: the latest period headlined in tiles, the
+ * table by year where there are yearly reports, otherwise by quarter; the
+ * kind's chart where it has one; and the documents the figures were read
+ * from. Years and quarters are never mixed in one table: a year is not the
+ * sum of its quarters once balances are in it.
+ */
+export function PeriodReportDeck<F extends string, L extends string>({
   kind,
   portfolio,
   currency,
@@ -387,16 +450,17 @@ function PeriodReportDeck<F extends string, L extends string>({
   );
   // The kind's chart lines across the periods; shares are in the table only,
   // since a percentage shares no axis with an amount.
+  const chart = kind.chart;
   const series = useMemo(
     () =>
-      kind.chartLines
+      (chart?.lines ?? [])
         .map((key, i) => ({
           name: def.line[key].label,
           color: SERIES[i % SERIES.length],
           values: table.columns.map((c) => c.values[key]),
         }))
         .filter((s) => s.values.some((v) => v != null)),
-    [kind.chartLines, def, table],
+    [chart, def, table],
   );
   // The documents uploaded with the reports, oldest first like the table.
   const documented = useMemo(
@@ -413,15 +477,35 @@ function PeriodReportDeck<F extends string, L extends string>({
 
   const word = PERIOD_WORD[table.type];
   const allMoney = def.lines.every((line) => line.kind !== "count");
-  const chartMoney = kind.chartLines.every((key) => def.line[key].kind === "money");
+  const chartMoney = (chart?.lines ?? []).every((key) => def.line[key].kind === "money");
   const hasShare = def.lines.some((line) => line.kind === "percent");
+  const latest = table.columns[table.columns.length - 1];
 
   return (
     <Section id={kind.id} icon={kind.icon} title={kind.title}>
-      {table.columns.length === 0 ? (
+      {!latest ? (
         <NoData />
       ) : (
         <>
+          {/* The latest period at a glance, before the table it's read from. */}
+          {kind.tiles.length > 0 && (
+            <div className="mb-5">
+              <p className="mb-3 text-xs text-muted-foreground">
+                {latest.label} at a glance · {allMoney ? "figures" : "amounts"} in {currency}
+                {table.growth ? ` · change against ${table.growth.from.label}` : ""}
+              </p>
+              <div className="grid grid-cols-2 @md/card:grid-cols-3 gap-3">
+                {kind.tiles.map((tile) => (
+                  <ReportTileCard
+                    key={tile.key}
+                    tile={{ ...tile, line: def.line[tile.key] }}
+                    table={table}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
           <StatementTable definition={def} table={table} currency={currency} />
           <p className="mt-2 text-xs text-muted-foreground">
             {allMoney
@@ -435,11 +519,11 @@ function PeriodReportDeck<F extends string, L extends string>({
               : ""}
           </p>
 
-          {table.columns.length > 1 && series.length > 0 && (
+          {chart && table.columns.length > 1 && series.length > 0 && (
             <ChartFrame
               className="mt-4"
-              title={`${kind.chartTitle}, ${word} by ${word}`}
-              note={kind.chartNote}
+              title={`${chart.title}, ${word} by ${word}`}
+              note={chart.note}
               source={`${kind.title} · ${table.columns.length} ${word}s, oldest first`}
               data={{
                 columns: [

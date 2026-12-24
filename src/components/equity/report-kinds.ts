@@ -9,6 +9,7 @@ import {
   samePeriod,
   type Figures,
   type Period,
+  type PeriodType,
   type RevenueLookup,
   type StatementDefinition,
 } from "@/lib/equity-statement";
@@ -58,6 +59,21 @@ export type ReportInput<F extends string> = Period & {
   documents: ReportDocumentInput[];
 };
 
+/**
+ * One headline tile in the pitch: a line's latest figure with how it moved.
+ *
+ * Which way is good is the tile's to say, because the tile colours the move
+ * and the table deliberately doesn't: green for a rise is right on revenue
+ * and a lie on a cost. Lines where neither way is simply good are left off.
+ */
+export interface ReportTile<L extends string> {
+  key: L;
+  /** Instead of the line's label; per period kind where the kind matters. */
+  label?: string | Partial<Record<PeriodType, string>>;
+  /** Default "up". */
+  goodWhen?: "up" | "down";
+}
+
 export interface ReportKind<F extends string, L extends string> {
   id: "financials" | "performance";
   title: string;
@@ -75,10 +91,13 @@ export interface ReportKind<F extends string, L extends string> {
   /** The empty state across the portfolio. */
   nothingYet: string;
 
-  /** The lines drawn together on one axis in the pitch. */
-  chartLines: L[];
-  chartTitle: string;
-  chartNote: string;
+  /** The headline tiles above the table in the pitch, in reading order. */
+  tiles: ReportTile<L>[];
+  /**
+   * Lines drawn together on one axis in the pitch, if any share an axis
+   * well enough to be worth it.
+   */
+  chart?: { lines: L[]; title: string; note: string };
 
   /** The line the cross-portfolio table is ordered by, biggest first. */
   sortBy: L;
@@ -108,10 +127,17 @@ export const FINANCIAL_KIND: ReportKind<FinancialFigureKey, FinancialLineKey> = 
   nothingYet:
     "No financial reports on any project yet. Add one on a portfolio and it will show up here.",
 
-  chartLines: ["revenue", "costOfRevenue", "grossProfit", "operatingExpenses", "ebitda", "netProfit", "cashBalance", "totalAssets"],
-  chartTitle: "The money lines",
-  chartNote:
-    "Every amount on the statement across every period reported, on one axis — so a large line flattens the rest; click a name below the chart to take it off and let the others fill the space. The margins are left to the table, since a percentage shares no axis with an amount.",
+  // Up is good on all six; costs and total assets, where it isn't simply, stay
+  // in the table. No chart: eight amounts on one axis flattened all but the
+  // largest and said less than the tiles do.
+  tiles: [
+    { key: "revenue", label: { YEAR: "Annual Revenue", QUARTER: "Quarterly Revenue" } },
+    { key: "grossProfit" },
+    { key: "grossMargin" },
+    { key: "ebitda" },
+    { key: "netProfit", label: "Net Profit" },
+    { key: "cashBalance" },
+  ],
 
   sortBy: "revenue",
   rankBy: { key: "netMargin", label: "net profit margin" },
@@ -140,10 +166,20 @@ export const PERFORMANCE_KIND: ReportKind<PerformanceFigureKey, PerformanceLineK
   nothingYet:
     "No performance reports on any project yet. Add one on a portfolio and it will show up here.",
 
-  chartLines: PERFORMANCE_CHART_LINES,
-  chartTitle: "Customers",
-  chartNote:
-    "The customer counts across every period reported, on one axis: the base at the end of each period, how many of it were active and paying, and how many were new. Click a name below the chart to take it off.",
+  tiles: [
+    { key: "totalCustomers" },
+    { key: "payingCustomers" },
+    { key: "customerRetention" },
+    { key: "arpc", label: "Revenue per Customer" },
+    { key: "cac", label: "Acquisition Cost (CAC)", goodWhen: "down" },
+    { key: "activeMarkets" },
+  ],
+  // The four counts share an axis well — same unit, same order of size.
+  chart: {
+    lines: PERFORMANCE_CHART_LINES,
+    title: "Customers",
+    note: "The customer counts across every period reported, on one axis: the base at the end of each period, how many of it were active and paying, and how many were new. Click a name below the chart to take it off.",
+  },
 
   sortBy: "totalCustomers",
   rankBy: { key: "customerGrowth", label: "customer growth" },

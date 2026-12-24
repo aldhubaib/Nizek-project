@@ -26,8 +26,16 @@ vi.mock("@/components/equity/pitch-charts", () => ({
   SeriesArea: () => React.createElement("div", { "data-testid": "series-area" }),
 }));
 
+// The pitch pulls in galleries and portals the deck section doesn't need.
+vi.mock("@/components/equity/photo-gallery", () => ({ PhotoGallery: () => null }));
+vi.mock("@/components/equity/traction-views", () => ({
+  TractionCount: () => null,
+  TractionTimeline: () => null,
+}));
+
 import { PeriodReportSection } from "@/components/equity/period-report-section";
 import { CrossProjectStatements } from "@/components/equity/cross-project-statements";
+import { PeriodReportDeck } from "@/components/equity/portfolio-pitch";
 import { FINANCIAL_KIND, PERFORMANCE_KIND } from "@/components/equity/report-kinds";
 import type { EquityPortfolioDTO } from "@/actions/equity";
 
@@ -415,5 +423,92 @@ describe("CrossProjectStatements · Performance", () => {
     expect(row(host, "Bolt")).toContain("10%");
     // The portfolio total grows from the summed year before: 2,600 from 2,000.
     expect(row(host, "Portfolio")).toContain("30%");
+  });
+});
+
+// ── In the pitch ────────────────────────────────────────────────────────────
+
+/** A tile's label, headline and move, read off the deck. */
+function tiles(host: HTMLElement) {
+  return [...host.querySelectorAll(".grid > .app-card")].map((card) => {
+    const [label, value, move] = [...card.querySelectorAll("p")].map((p) => p.textContent?.trim() ?? "");
+    return { label, value, move, good: card.querySelector(".text-success") != null, bad: card.querySelector(".text-destructive") != null };
+  });
+}
+
+describe("PeriodReportDeck · Financials", () => {
+  const p = portfolio(
+    "p1",
+    "Acme",
+    "KWD",
+    [financial(2026, FIN_2026, { id: "y26", audited: true, documents: [DOC] }), financial(2025, FIN_2025, { id: "y25" })],
+    [],
+  );
+
+  it("headlines the latest year in six tiles, the way the mock-up reads", () => {
+    const host = mount(<PeriodReportDeck kind={FINANCIAL_KIND} portfolio={p} currency="KWD" />);
+    expect(text(host)).toContain("2026 at a glance · figures in KWD · change against 2025");
+    expect(tiles(host)).toEqual([
+      { label: "Annual Revenue", value: "360K", move: "200% YoY", good: true, bad: false },
+      { label: "Gross Profit", value: "180K", move: "233% YoY", good: true, bad: false },
+      { label: "Gross Margin", value: "50%", move: "5 percentage points", good: true, bad: false },
+      { label: "EBITDA", value: "35K", move: "Turned positive in 2026", good: true, bad: false },
+      { label: "Net Profit", value: "27K", move: "Turned profitable in 2026", good: true, bad: false },
+      { label: "Cash Balance", value: "123K", move: "141% YoY", good: true, bad: false },
+    ]);
+  });
+
+  it("keeps the table and drops the money-lines chart", () => {
+    const host = mount(<PeriodReportDeck kind={FINANCIAL_KIND} portfolio={p} currency="KWD" />);
+    expect(row(host, "Revenue")).toEqual(["Revenue", "120,000", "360,000", "+200%"]);
+    expect(text(host)).not.toContain("The money lines");
+    expect(host.querySelector('[data-testid="series-area"]')).toBeNull();
+    expect(text(host)).toContain("Reported documents");
+  });
+
+  it("marks a fall in red and says when there is nothing to compare", () => {
+    const fell = portfolio(
+      "p2",
+      "Acme",
+      "KWD",
+      [financial(2026, { ...FIN_2026, cashBalance: 100_000, totalAssets: null }), financial(2025, FIN_2026)],
+      [],
+    );
+    const host = mount(<PeriodReportDeck kind={FINANCIAL_KIND} portfolio={fell} currency="KWD" />);
+    const cash = tiles(host).find((t) => t.label === "Cash Balance");
+    expect(cash).toEqual({ label: "Cash Balance", value: "100K", move: "19% YoY", good: false, bad: true });
+    const revenue = tiles(host).find((t) => t.label === "Annual Revenue");
+    expect(revenue?.move).toBe("No change YoY");
+    expect(revenue?.good).toBe(false);
+
+    const first = portfolio("p3", "Acme", "KWD", [financial(2026, FIN_2026, { quarter: 3 })], []);
+    const one = mount(<PeriodReportDeck kind={FINANCIAL_KIND} portfolio={first} currency="KWD" />);
+    expect(tiles(one)[0]).toMatchObject({ label: "Quarterly Revenue", move: "First quarter reported" });
+  });
+});
+
+describe("PeriodReportDeck · Performance", () => {
+  const p = portfolio(
+    "p1",
+    "Acme",
+    "KWD",
+    [financial(2026, FIN_2026), financial(2025, FIN_2025)],
+    [performance(2026, PERF_2026), performance(2025, PERF_2025)],
+  );
+
+  it("headlines customers, and reads a cheaper CAC as good", () => {
+    const host = mount(<PeriodReportDeck kind={PERFORMANCE_KIND} portfolio={p} currency="KWD" />);
+    expect(text(host)).toContain("2026 at a glance · amounts in KWD · change against 2025");
+    const byLabel = Object.fromEntries(tiles(host).map((t) => [t.label, t]));
+    expect(byLabel["Total Customers"]).toMatchObject({ value: "1.5K", move: "50% YoY", good: true });
+    expect(byLabel["Customer Retention"]).toMatchObject({ value: "80%", move: "No 2025 figure to compare", good: false, bad: false });
+    expect(byLabel["Revenue per Customer"]).toMatchObject({ value: "240", move: "100% YoY", good: true });
+    expect(byLabel["Acquisition Cost (CAC)"]).toMatchObject({ value: "40", move: "20% YoY", good: true, bad: false });
+  });
+
+  it("still draws the customers chart", () => {
+    const host = mount(<PeriodReportDeck kind={PERFORMANCE_KIND} portfolio={p} currency="KWD" />);
+    expect(text(host)).toContain("Customers, year by year");
+    expect(host.querySelector('[data-testid="series-area"]')).not.toBeNull();
   });
 });

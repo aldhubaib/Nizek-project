@@ -370,6 +370,73 @@ export function formatLineValue(line: StatementLine, value: number | null): stri
   return line.kind === "percent" ? formatPercent(value) : formatMoney(value);
 }
 
+/**
+ * "360K", "(22K)", "1.2M" — a figure short enough to headline a tile. A share
+ * is already short and is written in full; the exact amount is in the table.
+ */
+export function formatLineValueShort(line: StatementLine, value: number | null): string {
+  if (value == null) return "—";
+  if (line.kind === "percent") return formatPercent(value);
+  const digits = Math.abs(value).toLocaleString("en-US", {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  });
+  return value < 0 ? `(${digits})` : digits;
+}
+
+/** A growth figure as one line of a tile, and which way it points. */
+export interface GrowthSummary {
+  /** "200% YoY", "5 percentage points", "Turned profitable in 2026", "No change YoY". */
+  text: string;
+  /** 1 up, -1 down, 0 unchanged; null when there is nothing to compare with. */
+  moved: 1 | -1 | 0 | null;
+  /** A turn across zero is said in words and carries no arrow. */
+  turned: boolean;
+}
+
+/** A headline number: whole once it's in double digits, one decimal below. */
+function headline(value: number): string {
+  return value.toLocaleString("en-US", { maximumFractionDigits: value < 10 ? 1 : 0 });
+}
+
+/**
+ * How a line moved into the table's latest period, for a tile.
+ *
+ * The same reading as the table's growth column, said in full: the table can
+ * write "+5 pp" beside a column headed "2025", a tile has to carry its own
+ * context. Nothing to compare with is said too, since a blank under a headline
+ * figure reads as an omission.
+ */
+export function summarizeGrowth<L extends string>(
+  line: StatementLine<L>,
+  table: Pick<StatementTable<unknown, L>, "type" | "growth">,
+): GrowthSummary {
+  const against = table.type === "YEAR" ? "YoY" : "QoQ";
+  const none = (text: string): GrowthSummary => ({ text, moved: null, turned: false });
+
+  if (!table.growth) return none(`First ${PERIOD_WORD[table.type]} reported`);
+  const growth = table.growth.byLine[line.key];
+  if (!growth) return none(`No ${table.growth.from.label} figure to compare`);
+
+  if (growth.kind === "turned") {
+    const words = line.turned ?? { positive: "Turned positive", negative: "Turned negative" };
+    return {
+      text: `${growth.positive ? words.positive : words.negative} in ${table.growth.to.label}`,
+      moved: growth.positive ? 1 : -1,
+      turned: true,
+    };
+  }
+
+  const size = Math.abs(growth.value);
+  if (size < 0.05) return { text: `No change ${against}`, moved: 0, turned: false };
+  const moved = growth.value > 0 ? 1 : -1;
+  if (growth.kind === "pp") {
+    const n = headline(size);
+    return { text: `${n} percentage point${n === "1" ? "" : "s"}`, moved, turned: false };
+  }
+  return { text: `${headline(size)}% ${against}`, moved, turned: false };
+}
+
 function signed(value: number, unit: string): string {
   const digits = Math.abs(value).toLocaleString("en-US", { maximumFractionDigits: 1 });
   if (digits === "0") return `0${unit}`;
