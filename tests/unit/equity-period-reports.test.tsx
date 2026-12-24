@@ -83,6 +83,7 @@ function performance(
     year,
     quarter: 0,
     figures,
+    markets: [],
     notes: null,
     updatedAt: "2026-12-01T00:00:00.000Z",
     documents: [],
@@ -313,7 +314,7 @@ describe("PeriodReportSection · Performance", () => {
     expect(body).toContain("Performance");
   });
 
-  it("offers whole-number boxes for the counts on the form", () => {
+  it("offers whole-number boxes for the counts on the form, and a picker for the markets", () => {
     const host = mount(
       <PeriodReportSection kind={PERFORMANCE_KIND} portfolio={p} currency="KWD" />,
     );
@@ -327,6 +328,35 @@ describe("PeriodReportSection · Performance", () => {
     expect(spend?.getAttribute("inputmode")).toBe("decimal");
     expect(host.querySelector('input[type="checkbox"]')).toBeNull();
     expect(text(host)).toContain("They stay blank until those exist.");
+
+    // Active Markets is picked, not typed: the box is a dropdown, and the
+    // hint says how a region counts.
+    const markets = host.querySelector<HTMLElement>("#figure-performance-activeMarkets");
+    expect(markets?.tagName).toBe("BUTTON");
+    expect(markets?.textContent).toContain("Pick countries, or a region such as the GCC");
+    expect(text(host)).toContain("which counts as each of its countries");
+  });
+
+  it("names the picked markets on the report's line", () => {
+    const picked = portfolio(
+      "p4",
+      "Acme",
+      "KWD",
+      [],
+      [performance(2026, { ...PERF_2026, activeMarkets: 7 }, { markets: ["GCC", "EG"] })],
+    );
+    const host = mount(
+      <PeriodReportSection kind={PERFORMANCE_KIND} portfolio={picked} currency="KWD" />,
+    );
+    open(host);
+    // The table reads the count; the report's own line, opened, names the markets.
+    expect(row(host, "Active Markets")).toEqual(["Active Markets", "7"]);
+    const line = host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")[1];
+    act(() => line.click());
+    const body = text(host);
+    expect(body).toContain("GCC");
+    expect(body).toContain("Egypt");
+    expect(host.querySelector('[title^="Gulf Cooperation Council · 6 countries"]')).not.toBeNull();
   });
 });
 
@@ -387,6 +417,47 @@ describe("CrossProjectStatements · Performance", () => {
     expect(cac).toBe("—");
     expect(text(host)).toContain("the money lines are left out of the portfolio row");
     expect(text(host)).toContain("The portfolio row adds the counts up.");
+    expect(text(host)).not.toContain("counts each country once");
+  });
+
+  it("counts a country once across the companies when every report names its markets", () => {
+    const host = mount(
+      <CrossProjectStatements
+        kind={PERFORMANCE_KIND}
+        portfolios={[
+          portfolio(
+            "a",
+            "Acme",
+            "KWD",
+            [],
+            [
+              performance(2026, PERF_2026, { markets: ["KW", "SA", "AE"] }),
+              performance(2025, PERF_2025, { markets: ["KW", "SA"] }),
+            ],
+          ),
+          portfolio(
+            "b",
+            "Bolt",
+            "KWD",
+            [],
+            [
+              performance(2026, { ...PERF_2025, activeMarkets: 2 }, { markets: ["KW", "EG"] }),
+              performance(2025, { ...PERF_2025, activeMarkets: 1 }, { markets: ["KW"] }),
+            ],
+          ),
+        ]}
+      />,
+    );
+    const lines = PERFORMANCE_KIND.definition.lines.map((l) => l.label);
+    const total = row(host, "Portfolio");
+    // Kuwait, Saudi Arabia, the Emirates and Egypt: four between them, not 3 + 2.
+    expect(total[lines.indexOf("Active Markets") + 1]).toBe("4");
+    expect(text(host)).toContain(
+      "Active Markets counts each country once across the companies, not once per company.",
+    );
+    // The trend is still drawn per company from each one's own count.
+    expect(row(host, "Acme")[lines.indexOf("Active Markets") + 1]).toBe("3");
+    expect(row(host, "Bolt")[lines.indexOf("Active Markets") + 1]).toBe("2");
   });
 
   it("ranks the companies by customer growth against their own year before", () => {
@@ -506,9 +577,33 @@ describe("PeriodReportDeck · Performance", () => {
     expect(byLabel["Acquisition Cost (CAC)"]).toMatchObject({ value: "40", move: "20% YoY", good: true, bad: false });
   });
 
-  it("still draws the customers chart", () => {
+  it("draws no chart either — the tiles and the table carry it", () => {
     const host = mount(<PeriodReportDeck kind={PERFORMANCE_KIND} portfolio={p} currency="KWD" />);
-    expect(text(host)).toContain("Customers, year by year");
-    expect(host.querySelector('[data-testid="series-area"]')).not.toBeNull();
+    expect(text(host)).not.toContain("Customers, year by year");
+    expect(host.querySelector('[data-testid="series-area"]')).toBeNull();
+    expect(row(host, "Total Customers")).toEqual(["Total Customers", "1,000", "1,500", "+50%"]);
+  });
+
+  it("names the latest period's markets under the table, and says nothing without them", () => {
+    expect(text(mount(<PeriodReportDeck kind={PERFORMANCE_KIND} portfolio={p} currency="KWD" />))).not.toContain(
+      "Active Markets in 2026",
+    );
+
+    const named = portfolio(
+      "p5",
+      "Acme",
+      "KWD",
+      [],
+      [
+        performance(2026, { ...PERF_2026, activeMarkets: 7 }, { markets: ["GCC", "EG"] }),
+        performance(2025, PERF_2025, { markets: ["KW", "SA"] }),
+      ],
+    );
+    const host = mount(<PeriodReportDeck kind={PERFORMANCE_KIND} portfolio={named} currency="KWD" />);
+    const body = text(host);
+    expect(body).toContain("Active Markets in 2026 · 7 countries");
+    expect(body).toContain("GCC");
+    expect(body).toContain("Egypt");
+    expect(tiles(host).find((t) => t.label === "Active Markets")).toMatchObject({ value: "7", move: "250% YoY", good: true });
   });
 });

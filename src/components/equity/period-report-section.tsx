@@ -23,7 +23,10 @@ import {
   RowActions,
 } from "@/components/equity/record-row";
 import { StatementTable } from "@/components/equity/statement-table";
+import { MarketChips } from "@/components/equity/market-chips";
+import { MarketPicker } from "@/components/equity/market-picker";
 import type { Report, ReportInput, ReportKind } from "@/components/equity/report-kinds";
+import { countMarkets } from "@/lib/markets";
 import { uploadFileToR2 } from "@/lib/upload";
 import { usePasteFiles } from "@/hooks/use-paste-files";
 import { formatFileSize } from "@/lib/file-size";
@@ -64,6 +67,8 @@ type Draft<F extends string> = {
   audited: boolean;
   /** As typed — "(22,000)" stays "(22,000)" until it's saved. */
   figures: Record<F, string>;
+  /** The markets picked, where the kind has a figure that is one; counted into it. */
+  markets: string[];
   notes: string;
   documents: DocumentDraft[];
 };
@@ -88,6 +93,7 @@ function emptyDraft<F extends string>(
     quarter: String(lastQuarter === 0 ? 4 : lastQuarter),
     audited: false,
     figures: Object.fromEntries(def.figures.map((key) => [key, ""])) as Record<F, string>,
+    markets: [],
     notes: "",
     documents: [],
   };
@@ -105,6 +111,7 @@ function reportToDraft<F extends string>(
     figures: Object.fromEntries(
       def.figures.map((key) => [key, figureToText(report.figures[key])]),
     ) as Record<F, string>,
+    markets: report.markets ?? [],
     notes: report.notes ?? "",
     documents: report.documents.map((d) => ({
       key: documentKey(),
@@ -132,15 +139,22 @@ function parseBox<F extends string>(def: StatementDefinition<F, string>, key: F,
 /**
  * Every box read: the figures where they parse, and the first thing wrong
  * where they don't. Worked out on each keystroke so the panel beside the
- * inputs answers as the figures go in.
+ * inputs answers as the figures go in. The markets figure is the picked list
+ * counted; what was typed for it only stands while nothing is picked, which
+ * is a report from before the markets were a list.
  */
 function readFigures<F extends string>(
   def: StatementDefinition<F, string>,
   draft: Draft<F>,
+  marketsKey: F | undefined,
 ): { figures: Figures<F>; error: string | null } {
   const figures = {} as Figures<F>;
   let error: string | null = null;
   for (const key of def.figures) {
+    if (key === marketsKey && draft.markets.length > 0) {
+      figures[key] = countMarkets(draft.markets);
+      continue;
+    }
     const parsed = parseBox(def, key, draft.figures[key]);
     if ("error" in parsed) {
       figures[key] = null;
@@ -183,7 +197,7 @@ function ReportForm<F extends string, L extends string>({
   const uploading = uploadPct != null;
 
   const period = draftPeriod(draft);
-  const { figures, error } = readFigures(def, draft);
+  const { figures, error } = readFigures(def, draft, kind.markets);
   const values = def.compute(figures, contextFor(others, period, revenue));
   const anyFigure = def.figures.some((key) => figures[key] != null);
   const duplicate = others.some((t) => t.year === period.year && t.quarter === period.quarter);
@@ -307,6 +321,34 @@ function ReportForm<F extends string, L extends string>({
             const parsed = parseBox(def, key, draft.figures[key]);
             const bad = "error" in parsed;
             const count = line.kind === "count";
+
+            if (key === kind.markets) {
+              // Picked, not typed. A number typed before there was a list is
+              // shown for what it is until the countries behind it are picked.
+              const typed = figures[key];
+              return (
+                <div key={key}>
+                  <label className={labelCls} htmlFor={`figure-${kind.id}-${key}`}>
+                    {line.label}
+                  </label>
+                  <MarketPicker
+                    id={`figure-${kind.id}-${key}`}
+                    value={draft.markets}
+                    onChange={(markets) => set("markets", markets)}
+                    disabled={busy}
+                    placeholder={
+                      draft.markets.length === 0 && typed != null
+                        ? `${typed} on record as a number — pick the countries`
+                        : undefined
+                    }
+                  />
+                  {line.hint && (
+                    <p className="mt-1 text-xs text-muted-foreground/80">{line.hint}</p>
+                  )}
+                </div>
+              );
+            }
+
             return (
               <div key={key}>
                 <label className={labelCls} htmlFor={`figure-${kind.id}-${key}`}>
@@ -527,6 +569,7 @@ export function PeriodReportSection<F extends string, L extends string>({
       ...draftPeriod(draft),
       audited: kind.audited && draft.audited,
       figures,
+      ...(kind.markets ? { markets: draft.markets } : {}),
       notes: draft.notes,
       documents: draft.documents.map(({ filename, url, fileSize, mimeType }) => ({
         filename,
@@ -681,6 +724,13 @@ export function PeriodReportSection<F extends string, L extends string>({
                   }
                 >
                   <RecordDetails>
+                    {kind.markets && (report.markets?.length ?? 0) > 0 && (
+                      <RecordDetail
+                        label={figureLine(def, kind.markets).label}
+                        span
+                        value={<MarketChips markets={report.markets ?? []} />}
+                      />
+                    )}
                     {report.notes && (
                       <RecordDetail
                         label="Note"

@@ -8,7 +8,6 @@ import {
 } from "@/lib/equity-statement";
 import {
   PERFORMANCE,
-  PERFORMANCE_CHART_LINES,
   type PerformanceFigures,
 } from "@/lib/equity-performance-statement";
 
@@ -68,15 +67,6 @@ describe("the performance lines", () => {
   it("say how every worked-out line is worked out", () => {
     const worked = PERFORMANCE.lines.filter((l) => l.formula).map((l) => l.key);
     expect(worked).toEqual(["customerGrowth", "customerRetention", "cac", "arpc"]);
-  });
-
-  it("chart the four customer counts together", () => {
-    expect(PERFORMANCE_CHART_LINES).toEqual([
-      "totalCustomers",
-      "activeCustomers",
-      "payingCustomers",
-      "newCustomers",
-    ]);
   });
 });
 

@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { ChartFrame } from "@/components/equity/chart-frame";
 import { SeriesArea, SERIES } from "@/components/equity/pitch-charts";
 import type { Report, ReportKind } from "@/components/equity/report-kinds";
+import { countMarkets } from "@/lib/markets";
 import {
   PERIOD_TYPE_LABEL,
   PERIOD_WORD,
@@ -26,6 +27,7 @@ import {
   periodKey,
   periodLabel,
   periodTypeOf,
+  previousPeriod,
   samePeriod,
   sumFigures,
   type ComputeContext,
@@ -68,6 +70,17 @@ function withoutMoney<F extends string>(
 }
 
 /**
+ * The markets figure across companies: the countries they cover between them,
+ * each once, so two companies in Kuwait are one market, not two. Only where
+ * every report has its list — a count with no list behind it can't be told
+ * apart from the others, so the figures are left to add up instead.
+ */
+function distinctMarkets<F extends string>(reports: (Report<F> | undefined)[]): number | null {
+  const lists = reports.map((r) => r?.markets ?? []);
+  return lists.every((list) => list.length > 0) ? countMarkets(lists.flat()) : null;
+}
+
+/**
  * The portfolio, added up for one period.
  *
  * Counts add across currencies; money only within one. The lines that stand on
@@ -80,6 +93,7 @@ function portfolioTotal<F extends string>(
   def: StatementDefinition<F, string>,
   rows: { company: Company<F>; report: Report<F>; context: ComputeContext<F> }[],
   period: Period,
+  marketsKey: F | undefined,
 ) {
   if (rows.length < 2) return null;
   const currencies = new Set(rows.map((r) => r.company.currency));
@@ -98,10 +112,31 @@ function portfolioTotal<F extends string>(
       ? revenues.reduce((a, b) => a + b, 0)
       : null;
 
+  // Markets are the one count that doesn't add: the same country in two
+  // companies is still one market. Counted across the lists where they exist,
+  // for this period and the one before alike so the growth compares like with like.
+  let distinct: string | null = null;
+  if (marketsKey) {
+    const now = distinctMarkets(rows.map((r) => r.report));
+    if (now != null) {
+      figures[marketsKey] = now;
+      distinct = def.line[marketsKey].label;
+      if (previous) {
+        const before = previousPeriod(period);
+        previous[marketsKey] =
+          distinctMarkets(
+            rows.map((r) => r.company.reports.find((x) => samePeriod(x, before))),
+          ) ?? previous[marketsKey];
+      }
+    }
+  }
+
   return {
     period,
     currency: mixed ? null : [...currencies][0],
     mixed,
+    /** The label of the line counted across the companies rather than added, if any. */
+    distinct,
     values: def.compute(figures, { previous, revenue }),
   };
 }
@@ -164,8 +199,8 @@ export function CrossProjectStatements<F extends string, L extends string>({
   }, [all, period, def, kind.sortBy]);
 
   const total = useMemo(
-    () => (period ? portfolioTotal(def, rows, period) : null),
-    [def, rows, period],
+    () => (period ? portfolioTotal(def, rows, period, kind.markets) : null),
+    [def, rows, period, kind.markets],
   );
   const mixed = rows.length > 1 && new Set(rows.map((r) => r.company.currency)).size > 1;
 
@@ -257,6 +292,9 @@ export function CrossProjectStatements<F extends string, L extends string>({
             ? total.currency
               ? ` The portfolio row adds the companies up in ${total.currency}.`
               : " The portfolio row adds the counts up."
+            : ""}
+          {total?.distinct
+            ? ` ${total.distinct} counts each country once across the companies, not once per company.`
             : ""}
         </p>
       </div>

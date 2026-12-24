@@ -20,7 +20,6 @@ import {
 } from "@/lib/equity-financial-statement";
 import {
   PERFORMANCE,
-  PERFORMANCE_CHART_LINES,
   type PerformanceFigureKey,
   type PerformanceLineKey,
 } from "@/lib/equity-performance-statement";
@@ -39,6 +38,11 @@ export type Report<F extends string> = Period & {
   /** Only a financial statement carries this. */
   audited?: boolean;
   figures: Figures<F>;
+  /**
+   * Only a performance report carries this: the countries and regions behind
+   * its Active Markets figure, as codes (src/lib/markets.ts).
+   */
+  markets?: string[];
   notes: string | null;
   updatedAt: string;
   documents: {
@@ -55,6 +59,7 @@ export type Report<F extends string> = Period & {
 export type ReportInput<F extends string> = Period & {
   audited: boolean;
   figures: Figures<F>;
+  markets?: string[];
   notes: string;
   documents: ReportDocumentInput[];
 };
@@ -91,13 +96,15 @@ export interface ReportKind<F extends string, L extends string> {
   /** The empty state across the portfolio. */
   nothingYet: string;
 
+  /**
+   * The figure picked as a list of markets rather than typed, if the kind has
+   * one: its value is the number of countries the list covers, and across the
+   * portfolio the same country in two companies counts once.
+   */
+  markets?: F;
+
   /** The headline tiles above the table in the pitch, in reading order. */
   tiles: ReportTile<L>[];
-  /**
-   * Lines drawn together on one axis in the pitch, if any share an axis
-   * well enough to be worth it.
-   */
-  chart?: { lines: L[]; title: string; note: string };
 
   /** The line the cross-portfolio table is ordered by, biggest first. */
   sortBy: L;
@@ -128,8 +135,7 @@ export const FINANCIAL_KIND: ReportKind<FinancialFigureKey, FinancialLineKey> = 
     "No financial reports on any project yet. Add one on a portfolio and it will show up here.",
 
   // Up is good on all six; costs and total assets, where it isn't simply, stay
-  // in the table. No chart: eight amounts on one axis flattened all but the
-  // largest and said less than the tiles do.
+  // in the table.
   tiles: [
     { key: "revenue", label: { YEAR: "Annual Revenue", QUARTER: "Quarterly Revenue" } },
     { key: "grossProfit" },
@@ -166,6 +172,8 @@ export const PERFORMANCE_KIND: ReportKind<PerformanceFigureKey, PerformanceLineK
   nothingYet:
     "No performance reports on any project yet. Add one on a portfolio and it will show up here.",
 
+  markets: "activeMarkets",
+
   tiles: [
     { key: "totalCustomers" },
     { key: "payingCustomers" },
@@ -174,12 +182,6 @@ export const PERFORMANCE_KIND: ReportKind<PerformanceFigureKey, PerformanceLineK
     { key: "cac", label: "Acquisition Cost (CAC)", goodWhen: "down" },
     { key: "activeMarkets" },
   ],
-  // The four counts share an axis well — same unit, same order of size.
-  chart: {
-    lines: PERFORMANCE_CHART_LINES,
-    title: "Customers",
-    note: "The customer counts across every period reported, on one axis: the base at the end of each period, how many of it were active and paying, and how many were new. Click a name below the chart to take it off.",
-  },
 
   sortBy: "totalCustomers",
   rankBy: { key: "customerGrowth", label: "customer growth" },

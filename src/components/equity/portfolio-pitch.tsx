@@ -43,13 +43,13 @@ import {
   QuadrantChart,
   RadarChart,
   RosePie,
-  SERIES,
-  SeriesArea,
   TrendChart,
   seriesColor,
 } from "@/components/equity/pitch-charts";
 import type { EquityPortfolioDTO } from "@/actions/equity";
 import { StatementTable } from "@/components/equity/statement-table";
+import { MarketChips } from "@/components/equity/market-chips";
+import { countMarkets } from "@/lib/markets";
 import {
   FINANCIAL_KIND,
   PERFORMANCE_KIND,
@@ -69,10 +69,8 @@ import {
 import {
   PERIOD_WORD,
   defaultPeriodType,
-  formatGrowth,
-  formatLineValue,
+  figureLine,
   formatLineValueShort,
-  formatMoney,
   statementTable,
   summarizeGrowth,
   type StatementLine,
@@ -427,10 +425,11 @@ function ReportTileCard<L extends string>({
 /**
  * One kind of period report — the financial statement or the performance
  * report — as the deck tells it: the latest period headlined in tiles, the
- * table by year where there are yearly reports, otherwise by quarter; the
- * kind's chart where it has one; and the documents the figures were read
- * from. Years and quarters are never mixed in one table: a year is not the
- * sum of its quarters once balances are in it.
+ * table by year where there are yearly reports, otherwise by quarter, and
+ * the documents the figures were read from. Years and quarters are never
+ * mixed in one table: a year is not the sum of its quarters once balances
+ * are in it. No chart: the tiles say how each line moved, and the table
+ * says the rest.
  */
 export function PeriodReportDeck<F extends string, L extends string>({
   kind,
@@ -448,20 +447,6 @@ export function PeriodReportDeck<F extends string, L extends string>({
     () => statementTable(def, reports, defaultPeriodType(reports), revenue),
     [def, reports, revenue],
   );
-  // The kind's chart lines across the periods; shares are in the table only,
-  // since a percentage shares no axis with an amount.
-  const chart = kind.chart;
-  const series = useMemo(
-    () =>
-      (chart?.lines ?? [])
-        .map((key, i) => ({
-          name: def.line[key].label,
-          color: SERIES[i % SERIES.length],
-          values: table.columns.map((c) => c.values[key]),
-        }))
-        .filter((s) => s.values.some((v) => v != null)),
-    [chart, def, table],
-  );
   // The documents uploaded with the reports, oldest first like the table.
   const documented = useMemo(
     () =>
@@ -477,9 +462,10 @@ export function PeriodReportDeck<F extends string, L extends string>({
 
   const word = PERIOD_WORD[table.type];
   const allMoney = def.lines.every((line) => line.kind !== "count");
-  const chartMoney = (chart?.lines ?? []).every((key) => def.line[key].kind === "money");
   const hasShare = def.lines.some((line) => line.kind === "percent");
   const latest = table.columns[table.columns.length - 1];
+  // The countries behind the latest markets figure, where the kind has one.
+  const markets = kind.markets ? (latest?.statement.markets ?? []) : [];
 
   return (
     <Section id={kind.id} icon={kind.icon} title={kind.title}>
@@ -519,37 +505,16 @@ export function PeriodReportDeck<F extends string, L extends string>({
               : ""}
           </p>
 
-          {chart && table.columns.length > 1 && series.length > 0 && (
-            <ChartFrame
-              className="mt-4"
-              title={`${chart.title}, ${word} by ${word}`}
-              note={chart.note}
-              source={`${kind.title} · ${table.columns.length} ${word}s, oldest first`}
-              data={{
-                columns: [
-                  "Line",
-                  ...table.columns.map((c) => c.label),
-                  ...(table.growth ? ["Growth"] : []),
-                ],
-                rows: def.lines.map((line) => [
-                  line.label,
-                  ...table.columns.map((c) => formatLineValue(line, c.values[line.key])),
-                  ...(table.growth ? [formatGrowth(table.growth.byLine[line.key], line)] : []),
-                ]),
-              }}
-            >
-              <SeriesArea
-                labels={table.columns.map((c) => c.label)}
-                series={series.map((s) => ({
-                  ...s,
-                  format: (value: number) =>
-                    chartMoney ? `${formatMoney(value)} ${currency}` : formatMoney(value),
-                }))}
-                format={compactNumber}
-                axisFormat={compactNumber}
-                height={300}
-              />
-            </ChartFrame>
+          {/* Where the company sells, named: the markets figure is only a
+              number until the countries behind it are on the page. */}
+          {kind.markets && markets.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+              <span className="text-xs text-muted-foreground">
+                {figureLine(def, kind.markets).label} in {latest.label} ·{" "}
+                {countMarkets(markets)} {countMarkets(markets) === 1 ? "country" : "countries"}
+              </span>
+              <MarketChips markets={markets} />
+            </div>
           )}
         </>
       )}
@@ -1097,19 +1062,26 @@ export function PortfolioPitch({ portfolio }: { portfolio: EquityPortfolioDTO })
             <NoData />
           ) : (
             <div className="grid grid-cols-1 @md/card:grid-cols-2 gap-x-4 gap-y-6">
-              {businessModel.map((b, i) => (
-                <Panel key={b.id}>
-                  <p
-                    className="text-l font-bold tabular-nums"
-                    style={{ color: seriesColor(i) }}
-                  >
-                    {formatMarketAmount(b)}
-                  </p>
-                  <p className="text-s text-foreground/90 mt-1.5">
-                    {b.heading}
-                  </p>
-                </Panel>
-              ))}
+              {businessModel.map((b, i) => {
+                // Each line is a name and how it works, in words. A line saved
+                // when this was a number box still reads as that amount.
+                const detail = b.body ?? (b.value != null ? formatMarketAmount(b) : null);
+                return (
+                  <Panel key={b.id} className="flex gap-3">
+                    <span
+                      aria-hidden
+                      className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: seriesColor(i) }}
+                    />
+                    <div className="min-w-0">
+                      <p className="text-s font-semibold text-foreground">{b.heading || "—"}</p>
+                      {detail && (
+                        <p className="mt-1.5 text-s text-muted-foreground">{detail}</p>
+                      )}
+                    </div>
+                  </Panel>
+                );
+              })}
             </div>
           )}
         </Section>
