@@ -10,7 +10,7 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["tests/unit/**/*.test.ts"],
+    include: ["tests/unit/**/*.test.{ts,tsx}"],
     // Default is node; browser-dependent suites opt into jsdom with a
     // `// @vitest-environment jsdom` pragma at the top of the file.
     environment: "node",

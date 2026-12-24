@@ -12,28 +12,26 @@ import { EquityMenu } from "@/components/equity/equity-menu";
 import {
   createEquityPortfolio,
   type EquityHolderDTO,
-  type EquityMetricDTO,
   type EquityPortfolioDTO,
   type EquityRoleDTO,
 } from "@/actions/equity";
 import { computePortfolioEquity, currentSet, formatPct } from "@/lib/equity-math";
 import { EquityRegistryManager } from "@/components/equity/equity-registry-manager";
-import { EquityMetricManager } from "@/components/equity/equity-metric-manager";
-import { CrossProjectFinancials } from "@/components/equity/cross-project-financials";
+import { CrossProjectStatements } from "@/components/equity/cross-project-statements";
+import { FINANCIAL_KIND, PERFORMANCE_KIND } from "@/components/equity/report-kinds";
 
 interface Props {
   portfolios: EquityPortfolioDTO[];
   projectOptions: { id: string; name: string; logoUrl: string | null }[];
   holders: EquityHolderDTO[];
   roles: EquityRoleDTO[];
-  metrics: EquityMetricDTO[];
 }
 
 const TABS = [
   { id: "portfolios", label: "Portfolios" },
   { id: "financials", label: "Financials" },
+  { id: "performance", label: "Performance" },
   { id: "registry", label: "Names & roles" },
-  { id: "data", label: "Data" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -56,7 +54,6 @@ export function EquityPageClient({
   projectOptions,
   holders,
   roles,
-  metrics,
 }: Props) {
   const router = useRouter();
   const [showPicker, setShowPicker] = useState(false);
@@ -116,10 +113,12 @@ export function EquityPageClient({
       )}
 
       {tab === "financials" && (
-        <CrossProjectFinancials portfolios={portfolios} metrics={metrics} />
+        <CrossProjectStatements kind={FINANCIAL_KIND} portfolios={portfolios} />
       )}
 
-      {tab === "data" && <EquityMetricManager metrics={metrics} />}
+      {tab === "performance" && (
+        <CrossProjectStatements kind={PERFORMANCE_KIND} portfolios={portfolios} />
+      )}
 
       {tab === "portfolios" &&
         (portfolios.length === 0 ? (
