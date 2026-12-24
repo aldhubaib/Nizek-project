@@ -85,6 +85,19 @@ export function calendarDaysUntil(target: number, now: number): number {
   return Math.ceil((target - now) / DAY_MS);
 }
 
+/**
+ * Whole calendar days a project with no active sprint has been idle.
+ * Measured from when its last sprint completed, or from project creation if it
+ * has never closed a sprint.
+ */
+export function projectIdleDays(
+  input: { lastSprintEndedAt: string | Date | null; createdAt: string | Date },
+  now: number,
+): number {
+  const since = toMs(input.lastSprintEndedAt) ?? toMs(input.createdAt) ?? now;
+  return Math.max(0, Math.floor((now - since) / DAY_MS));
+}
+
 function toMs(value: string | Date | null | undefined): number | null {
   if (!value) return null;
   const ms = new Date(value).getTime();

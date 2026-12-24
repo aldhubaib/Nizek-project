@@ -25,12 +25,10 @@ export const PEOPLE_QUERY_KEY = ["mobile", "people"] as const;
 type Props = {
   visible: boolean;
   onClose: () => void;
-  /** Shown for system-wide Admins — switches to the New Group sheet. */
-  onCreateGroup?: () => void;
 };
 
 /** Staff-only teammate picker. Opens or creates a DM, then pushes the thread. */
-export function NewDmSheet({ visible, onClose, onCreateGroup }: Props) {
+export function NewDmSheet({ visible, onClose }: Props) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
@@ -88,23 +86,6 @@ export function NewDmSheet({ visible, onClose, onCreateGroup }: Props) {
         </Pressable>
       </View>
       <SearchField value={query} onChangeText={setQuery} placeholder="Search teammates" bare />
-      {onCreateGroup && !query.trim() ? (
-        <Pressable
-          onPress={() => {
-            close();
-            onCreateGroup();
-          }}
-          style={({ pressed }) => [styles.groupBtn, pressed && styles.pressed]}
-          accessibilityRole="button"
-          accessibilityLabel="New group chat"
-        >
-          <View style={styles.groupIcon}>
-            <Ionicons name="people-outline" size={20} color={colors.primary} />
-          </View>
-          <Text style={styles.groupLabel}>New group</Text>
-          <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
-        </Pressable>
-      ) : null}
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {isLoading ? (
         <View style={styles.center}>
@@ -186,24 +167,4 @@ const styles = StyleSheet.create({
   hint: { ...type.subhead, color: colors.textSecondary, textAlign: "center", padding: space.lg },
   retry: { ...type.subhead, color: colors.primary, fontWeight: "600" },
   error: { ...type.footnote, color: colors.danger, paddingHorizontal: space.sm, paddingTop: space.sm },
-  groupBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.md,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.sm,
-    marginTop: space.sm,
-    minHeight: 56,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.separator,
-  },
-  groupIcon: {
-    width: avatarSize.row,
-    height: avatarSize.row,
-    borderRadius: avatarSize.row / 2,
-    backgroundColor: "rgba(10, 132, 255, 0.16)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  groupLabel: { flex: 1, ...type.rowTitle, color: colors.primary },
 });

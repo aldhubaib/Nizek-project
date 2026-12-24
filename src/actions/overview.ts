@@ -20,6 +20,7 @@ import {
   deliveryStatus,
   emptyStageCounts,
   isDoneStage,
+  projectIdleDays,
   projectSignals,
   sprintOutcome,
   sprintVerdict,
@@ -53,6 +54,10 @@ export interface OverviewProject {
   sprint: OverviewSprint | null;
   unstartedSprint: { id: string; name: string; startDate: string } | null;
   lastActivityAt: string | null;
+  /** Whole calendar days since the last sprint closed (or project creation) when no sprint is active. */
+  daysIdle: number | null;
+  /** False when the project has never completed a sprint. */
+  hasClosedSprint: boolean;
   signals: AttentionSignal[];
 }
 
@@ -851,6 +856,13 @@ export async function getManagerOverview(
           }
         : null,
       lastActivityAt: lastActivityAt?.toISOString() ?? null,
+      daysIdle: active
+        ? null
+        : projectIdleDays(
+            { lastSprintEndedAt, createdAt: project.createdAt },
+            nowMs,
+          ),
+      hasClosedSprint: lastSprintEndedAt !== null,
       signals,
     };
   });

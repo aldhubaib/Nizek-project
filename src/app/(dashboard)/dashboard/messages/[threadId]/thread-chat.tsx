@@ -979,7 +979,7 @@ export function ThreadChat({
   // Detect a trailing "@query" token in the draft — opens the member picker.
   // Mentions display as plain "@Name" while typing; on send each picked name
   // becomes the "@[Name](userId)" token that sendMessage parses to notify them.
-  const canMentionAll = !!target.projectId;
+  const canMentionAll = !!target.projectId || isGroupThread;
   const mentionToken = useMemo(() => {
     if (mentionables.length === 0 && !canMentionAll) return null;
     const m = /(^|\s)@([^\s@]*)$/.exec(draft);
@@ -1094,8 +1094,10 @@ export function ThreadChat({
     let text = draft.trim();
     if (!text && pending.length === 0) return;
     if (!threadKey) return;
-    // Convert @all first, then any "@Full Name" that matches a project member.
-    text = text.replace(ALL_MENTION_TEXT_RE, ALL_MENTION_TOKEN);
+    // Convert @all first (when allowed in this thread), then any "@Full Name" that matches a member.
+    if (canMentionAll) {
+      text = text.replace(ALL_MENTION_TEXT_RE, ALL_MENTION_TOKEN);
+    }
     const sortedMentions = [...mentionables].sort(
       (a, b) => b.name.length - a.name.length,
     );

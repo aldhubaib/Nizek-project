@@ -42,22 +42,27 @@ export function countUnreadChats(
   return count > 0 ? count : undefined;
 }
 
-/** Filter chips mirroring the mobile inbox: All, Projects, Groups, Clients, DMs. */
+/** Filter chips mirroring the mobile inbox: All, Projects, Groups (when present), Clients, DMs. */
 export function buildInboxChips(
   threads: readonly InboxFilterableThread[],
 ): InboxFilterChip[] {
-  return [
+  const hasGroups = threads.some((t) => !t.noteComment && t.kind === "group");
+  const chips: InboxFilterChip[] = [
     { id: "all", label: "All" },
     {
       id: "project",
       label: "Projects",
       count: countUnreadChats(threads, (t) => t.kind === "project"),
     },
-    {
+  ];
+  if (hasGroups) {
+    chips.push({
       id: "group",
       label: "Groups",
       count: countUnreadChats(threads, (t) => t.kind === "group"),
-    },
+    });
+  }
+  chips.push(
     {
       id: "client",
       label: "Clients",
@@ -68,7 +73,8 @@ export function buildInboxChips(
       label: "DMs",
       count: countUnreadChats(threads, isDirectMessage),
     },
-  ];
+  );
+  return chips;
 }
 
 /** Whether a thread belongs in the active inbox filter. Note comment threads never appear. */

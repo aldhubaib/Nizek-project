@@ -359,11 +359,12 @@ export function ThreadSidebar({
   }, [liveThreads, threadPreviews, threadUnread, threadMentionUnread, threadLevels, activeThreadId]);
 
   const chips = useMemo(() => buildInboxChips(resolvedThreads), [resolvedThreads]);
+  const activeFilter: InboxFilterId = chips.some((c) => c.id === filter) ? filter : "all";
 
   const allRows = useMemo(() => {
     const query = q.trim().toLowerCase();
     return resolvedThreads
-      .filter((t) => matchesInboxFilter(t, filter))
+      .filter((t) => matchesInboxFilter(t, activeFilter))
       .filter((t) =>
         query
           ? t.name.toLowerCase().includes(query) ||
@@ -375,7 +376,7 @@ export function ThreadSidebar({
         const tb = b.lastAt ? new Date(b.lastAt).getTime() : 0;
         return tb - ta;
       });
-  }, [resolvedThreads, filter, q]);
+  }, [resolvedThreads, activeFilter, q]);
 
   // Pinned above every thread, so it never scrolls away behind newer chatter.
   const announcementsRow = useMemo(
@@ -508,7 +509,7 @@ export function ThreadSidebar({
             className="mt-2.5 flex items-center gap-s overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {chips.map((chip) => {
-              const active = !showImportant && filter === chip.id;
+              const active = !showImportant && activeFilter === chip.id;
               return (
                 <button
                   key={chip.id}

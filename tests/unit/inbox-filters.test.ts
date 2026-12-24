@@ -108,4 +108,19 @@ describe("countUnreadChats & buildInboxChips", () => {
       { id: "direct", label: "DMs", count: undefined },
     ]);
   });
+
+  it("omits the Groups chip when the user is not in any group chats", () => {
+    const threads: InboxFilterableThread[] = [
+      makeThread({ kind: "project", unread: 1 }),
+      makeThread({ kind: "client", unread: 0 }),
+      makeThread({ kind: "direct", oneToOne: true, unread: 2 }),
+    ];
+
+    expect(buildInboxChips(threads)).toEqual([
+      { id: "all", label: "All" },
+      { id: "project", label: "Projects", count: 1 },
+      { id: "client", label: "Clients", count: undefined },
+      { id: "direct", label: "DMs", count: 1 },
+    ]);
+  });
 });

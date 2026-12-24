@@ -22,6 +22,8 @@ import { Image } from "expo-image";
 import * as Haptics from "expo-haptics";
 import type { Message, ThreadMeta } from "@/lib/types";
 import {
+  ALL_MENTION_ID,
+  ALL_MENTION_NAME,
   encodeMentions,
   filterMentionables,
   mentionQueryAt,
@@ -547,8 +549,14 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
   const submit = async () => {
     if (!canSend || saving) return;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const mentionsToEncode =
+      meta.kind !== "direct" &&
+      /(?:^|\s)@all\b/i.test(text) &&
+      !picked.some((p) => p.id === ALL_MENTION_ID)
+        ? [...picked, { id: ALL_MENTION_ID, name: ALL_MENTION_NAME }]
+        : picked;
     if (mode.kind === "edit") {
-      const encoded = encodeMentions(text, picked);
+      const encoded = encodeMentions(text, mentionsToEncode);
       if (encoded.trim() === mode.message.body.trim()) {
         onCancelMode();
         setText("");
@@ -570,7 +578,7 @@ export function Composer({ meta, mode, memberId, incomingDraft, onHeight, onCanc
       }
       return;
     }
-    onSend({ text, mentions: picked, files });
+    onSend({ text, mentions: mentionsToEncode, files });
     setText("");
     setPicked([]);
     setFiles([]);

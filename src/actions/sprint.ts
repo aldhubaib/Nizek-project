@@ -10,7 +10,7 @@ import {
 } from "@/lib/permissions";
 import { revalidatePath } from "next/cache";
 import type { SprintStatus } from "@/generated/prisma/client";
-import { isAwaitingApproval, isClosedSprint, isCurrentSprintStatus, isUnstartedSprint, comparePlannedSprints, compareClosedSprints, sprintDepartureToRecord, type SprintBoardColumn } from "@/lib/sprint-status";
+import { isAwaitingApproval, isClosedSprint, isCurrentSprintStatus, isUnstartedSprint, comparePlannedSprints, compareClosedSprints, nextSprintName, sprintDepartureToRecord, type SprintBoardColumn } from "@/lib/sprint-status";
 import { moveNeedsReason } from "@/lib/sprint-task-move";
 import { NO_SPRINT_DOC_RIGHTS, type SprintDocRights } from "@/lib/sprint-doc-access";
 import { stageForSprintStatus } from "@/lib/task-stage";
@@ -525,16 +525,6 @@ export async function createSprint(data: {
   return serializeSprint(sprint);
 }
 
-/** `Sprint 1`, `Sprint 2`, ... continuing from the highest already used. */
-function nextSprintName(names: string[]): string {
-  let max = 0;
-  for (const name of names) {
-    const match = name.match(/^Sprint\s+(\d+)$/i);
-    if (match) max = Math.max(max, Number(match[1]));
-  }
-  return `Sprint ${max + 1}`;
-}
-
 /**
  * The sprint sitting in a board column, created if the column is empty.
  *
@@ -564,8 +554,8 @@ export async function ensureSprintForColumn(
     });
     if (existing) return existing;
 
-    const open = await tx.sprint.findMany({
-      where: { projectId, status: { in: ["PLANNED", "NEXT"] } },
+    const allSprints = await tx.sprint.findMany({
+      where: { projectId },
       select: { name: true, sortOrder: true },
     });
     const startDate = new Date();
@@ -575,11 +565,11 @@ export async function ensureSprintForColumn(
     const created = await tx.sprint.create({
       data: {
         projectId,
-        name: nextSprintName(open.map((s) => s.name)),
+        name: nextSprintName(allSprints.map((s) => s.name)),
         startDate,
         endDate,
         status: column,
-        sortOrder: Math.max(-1, ...open.map((s) => s.sortOrder)) + 1,
+        sortOrder: Math.max(-1, ...allSprints.map((s) => s.sortOrder)) + 1,
       },
       select: SPRINT_SELECT,
     });

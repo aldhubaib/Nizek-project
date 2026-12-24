@@ -45,6 +45,7 @@ import {
   type ManagerOverview,
   type OpenSprint,
   type OverviewContract,
+  type OverviewProject,
   type OverviewTrends,
   type PortfolioRow,
 } from "@/actions/overview";
@@ -421,6 +422,73 @@ function ActiveSprintsPanel({
           )}
         </div>
       )}
+    </Card>
+  );
+}
+
+function idleDaysTone(days: number): string {
+  if (days >= 7) return "text-destructive";
+  if (days >= 3) return "text-orange";
+  return "text-muted-foreground";
+}
+
+function NoActiveSprintPanel({ projects }: { projects: OverviewProject[] }) {
+  const idle = useMemo(
+    () =>
+      projects
+        .filter((p) => p.sprint === null)
+        .sort(
+          (a, b) =>
+            (b.daysIdle ?? 0) - (a.daysIdle ?? 0) ||
+            a.name.localeCompare(b.name),
+        ),
+    [projects],
+  );
+  if (idle.length === 0) return null;
+
+  return (
+    <Card>
+      <PanelHead
+        icon={CalendarClock}
+        title="Projects with no active sprint"
+        subtitle="active projects waiting for a sprint and how long they have been idle"
+        value={idle.length}
+      />
+
+      <div className="grid gap-m md:grid-cols-2 xl:grid-cols-3">
+        {idle.map((project) => {
+          const days = project.daysIdle ?? 0;
+          return (
+            <Link
+              key={project.id}
+              href={`/dashboard/projects/${project.id}?tab=sprints`}
+              className="flex items-start justify-between gap-m rounded-xl border border-border/50 bg-muted/30 p-m transition-colors hover:border-border hover:bg-muted/60"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-s font-medium text-foreground">
+                  {project.name}
+                </p>
+                <p className="mt-xs truncate text-xs text-muted-foreground">
+                  {project.teamName ? `${project.teamName} · ` : ""}
+                  {project.unstartedSprint
+                    ? `${project.unstartedSprint.name} queued`
+                    : project.hasClosedSprint
+                      ? "No sprint planned"
+                      : "Never had a sprint"}
+                </p>
+              </div>
+              <span
+                className={cn(
+                  "shrink-0 text-xs font-semibold tabular-nums",
+                  idleDaysTone(days),
+                )}
+              >
+                {days === 0 ? "Idle today" : `${days}d idle`}
+              </span>
+            </Link>
+          );
+        })}
+      </div>
     </Card>
   );
 }
@@ -1202,6 +1270,8 @@ export function DeliverySection({ overview }: Props) {
               onRestore={() => mutate(() => clearOverviewSnoozes())}
             />
           </div>
+
+          <NoActiveSprintPanel projects={overview.projects} />
 
           <UnfinishedSprints sprints={overview.openSprints} nowMs={nowMs} />
 

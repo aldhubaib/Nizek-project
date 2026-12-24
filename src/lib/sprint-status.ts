@@ -92,3 +92,13 @@ export function compareClosedSprints(
 ): number {
   return closedAtMs(b) - closedAtMs(a);
 }
+
+/** `Sprint 1`, `Sprint 2`, ... continuing from the highest number already used. */
+export function nextSprintName(names: readonly string[]): string {
+  let max = 0;
+  for (const name of names) {
+    const match = name.trim().match(/^Sprint\s+#?(\d+)\b/i);
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  return `Sprint ${max + 1}`;
+}

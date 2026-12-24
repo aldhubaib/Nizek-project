@@ -19,6 +19,7 @@ import {
   compareProjects,
   compareSignals,
   projectBucket,
+  projectIdleDays,
   projectRank,
   projectSignals,
   sprintOutcome,
@@ -504,5 +505,35 @@ describe("deliveryStatus", () => {
     for (const status of ["on_track", "at_risk", "off_track"] as const) {
       expect(DELIVERY_STATUS_LABELS[status]).toBeTruthy();
     }
+  });
+});
+
+describe("projectIdleDays", () => {
+  const now = Date.UTC(2026, 4, 15, 12, 0, 0);
+
+  it("counts whole calendar days since the last completed sprint", () => {
+    const ended = new Date(now - 5 * DAY_MS - 3600_000);
+    expect(
+      projectIdleDays(
+        { lastSprintEndedAt: ended, createdAt: new Date(now - 30 * DAY_MS) },
+        now,
+      ),
+    ).toBe(5);
+  });
+
+  it("falls back to createdAt when no sprint has closed yet", () => {
+    const created = new Date(now - 12 * DAY_MS);
+    expect(
+      projectIdleDays({ lastSprintEndedAt: null, createdAt: created }, now),
+    ).toBe(12);
+  });
+
+  it("never returns a negative count when a date is in the future", () => {
+    expect(
+      projectIdleDays(
+        { lastSprintEndedAt: new Date(now + 2 * DAY_MS), createdAt: new Date(now) },
+        now,
+      ),
+    ).toBe(0);
   });
 });

@@ -3,6 +3,7 @@ import { isClientUser } from "@/lib/client-chat";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { activeProjectFilter } from "@/lib/project-filters";
+import { projectIdleDays } from "@/lib/project-attention";
 import { countUnreadInboxChats } from "@/lib/inbox-unread";
 import { PageHeader, PageName } from "@/components/page-header";
 import { PageBody } from "@/components/page-body";
@@ -38,6 +39,7 @@ export default async function DashboardPage({
     unreadCount,
     myProjects,
     activeSprints,
+    idleProjectRows,
     upcomingDeadlines,
     overview,
   ] = await Promise.all([
@@ -114,6 +116,32 @@ export default async function DashboardPage({
       orderBy: { endDate: "asc" },
     }),
 
+    prisma.project.findMany({
+      where: {
+        AND: [
+          { members: { some: { userId } } },
+          activeProjectFilter(),
+          { sprints: { none: { status: "ACTIVE" } } },
+        ],
+      },
+      select: {
+        id: true,
+        name: true,
+        createdAt: true,
+        _count: {
+          select: {
+            tasks: { where: { archivedAt: null, stage: { not: "DONE" } } },
+          },
+        },
+        sprints: {
+          where: { completedAt: { not: null } },
+          orderBy: { completedAt: "desc" },
+          take: 1,
+          select: { completedAt: true },
+        },
+      },
+    }),
+
     prisma.meetingNote.findMany({
       where: {
         noteType: "DEADLINE",
@@ -154,6 +182,22 @@ export default async function DashboardPage({
       : null,
   }));
 
+  const idleProjects = idleProjectRows
+    .map((p) => {
+      const lastEnded = p.sprints[0]?.completedAt ?? null;
+      return {
+        id: p.id,
+        name: p.name,
+        openTasks: p._count.tasks,
+        hasClosedSprint: lastEnded !== null,
+        daysIdle: projectIdleDays(
+          { lastSprintEndedAt: lastEnded, createdAt: p.createdAt },
+          now.getTime(),
+        ),
+      };
+    })
+    .sort((a, b) => b.daysIdle - a.daysIdle || a.name.localeCompare(b.name));
+
   return (
     <div>
       <PageHeader>
@@ -181,6 +225,7 @@ export default async function DashboardPage({
             projectId: s.project.id,
             taskCount: s._count.tasks,
           }))}
+          idleProjects={idleProjects}
           upcomingDeadlines={upcomingDeadlines.map((d) => ({
             ...d,
             dueDate: d.dueDate!.toISOString(),

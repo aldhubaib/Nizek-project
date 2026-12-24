@@ -480,7 +480,7 @@ export function NoteAnnotatedContent({
         ? createPortal(
             <div
               data-note-comment-ui
-              className="fixed z-[400]"
+              className="fixed z-[900]"
               style={commentPopoverStyle}
             >
               <NoteCommentPopover
@@ -550,7 +550,7 @@ export function NoteAnnotatedContent({
         ? createPortal(
             <div
               data-note-comment-ui
-              className="fixed inset-x-0 top-0 z-[300] flex app-top-bar items-center gap-0.5 border-b border-border px-1"
+              className="fixed inset-x-0 top-0 z-[900] flex app-top-bar items-center gap-0.5 border-b border-border px-1"
             >
               <button
                 type="button"
@@ -641,7 +641,7 @@ export function NoteAnnotatedContent({
         ? createPortal(
             <div
               data-note-comment-ui
-              className="fixed inset-x-0 z-[300] rounded-t-xl border-t border-border bg-popover p-3 shadow-2xl"
+              className="fixed inset-x-0 z-[900] rounded-t-xl border-t border-border bg-popover p-3 shadow-2xl"
               style={{ bottom: sheetOffset }}
             >
               <CommentComposer

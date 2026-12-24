@@ -68,7 +68,10 @@ import {
 } from "@/lib/proof-bypass-payload";
 import { revalidatePath } from "next/cache";
 import { plainTextExcerpt } from "@/lib/html-annotate";
-import { ALL_MENTION_ID, ALL_MENTION_NAME } from "@/lib/mentions";
+import {
+  ALL_MENTION_NAME,
+  resolveParticipantMentionIds,
+} from "@/lib/mentions";
 import {
   broadcast,
   broadcastEphemeral,
@@ -1252,6 +1255,7 @@ export async function sendMessage(
     let groupName = "";
     let participantIds: string[] = [];
     let isClientRoom = false;
+    let isGroupConversation = false;
     /** Set only for announcement replies — narrows who gets notified. */
     let announcementReplyAuthorId: string | null = null;
     let noteCommentThreadId: string | null = null;
@@ -1329,7 +1333,8 @@ export async function sendMessage(
           throw new Error("This group chat is archived");
         }
         participantIds = convoMeta.participants.map((p) => p.memberId);
-        if (convoMeta.isGroup) {
+        if (convoMeta.isGroup || convoMeta.kind === GROUP_CONVERSATION_KIND) {
+          isGroupConversation = true;
           groupName = convoMeta.title || "Group chat";
           groupAvatarUrl = convoMeta.avatarUrl ?? null;
         }
@@ -1436,20 +1441,11 @@ export async function sendMessage(
     }
 
     let mentionedIds: string[];
-    if (isClientRoom) {
-      // Mentions resolve against room participants only (@all = everyone in room).
-      const raw = body.match(/@\[([^\]]+)\]\(([^)]+)\)/g) ?? [];
-      const ids = new Set<string>();
-      for (const token of raw) {
-        const m = /@\[([^\]]+)\]\(([^)]+)\)/.exec(token);
-        if (!m) continue;
-        if (m[2] === ALL_MENTION_ID) {
-          for (const id of participantIds) ids.add(id);
-        } else if (participantIds.includes(m[2])) {
-          ids.add(m[2]);
-        }
-      }
-      mentionedIds = [...ids];
+    if (isClientRoom || isGroupConversation) {
+      // Mentions resolve against room/group participants only (@all = everyone in chat).
+      mentionedIds = resolveParticipantMentionIds(body, participantIds, true);
+    } else if (conversationId && !mentionProjectId && !projectId) {
+      mentionedIds = resolveParticipantMentionIds(body, participantIds, false);
     } else {
       mentionedIds = await resolveProjectMentionIds(
         body,

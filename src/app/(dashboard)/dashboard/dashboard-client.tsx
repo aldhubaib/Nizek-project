@@ -53,6 +53,14 @@ interface ActiveSprint {
   taskCount: number;
 }
 
+interface IdleProject {
+  id: string;
+  name: string;
+  openTasks: number;
+  hasClosedSprint: boolean;
+  daysIdle: number;
+}
+
 interface Deadline {
   id: string;
   title: string;
@@ -68,6 +76,7 @@ interface Props {
   stageBreakdown: Record<string, number>;
   projects: ProjectSummary[];
   activeSprints: ActiveSprint[];
+  idleProjects: IdleProject[];
   upcomingDeadlines: Deadline[];
   /** Server render time — keeps day/progress math identical on hydrate. */
   nowIso: string;
@@ -262,6 +271,38 @@ function SprintMiniCard({ sprint, nowMs }: { sprint: ActiveSprint; nowMs: number
   );
 }
 
+function idleDaysLabel(days: number): string {
+  if (days === 0) return "Idle today";
+  return `${days}d idle`;
+}
+
+function idleDaysColor(days: number): string {
+  if (days >= 7) return "text-destructive";
+  if (days >= 3) return "text-orange";
+  return "text-muted-foreground";
+}
+
+function IdleProjectMiniCard({ project }: { project: IdleProject }) {
+  return (
+    <Link
+      href={`/dashboard/projects/${project.id}?tab=sprints`}
+      className="group flex min-w-0 items-center justify-between gap-s rounded-xl border border-border/40 p-m transition-colors hover:border-border"
+    >
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-s font-semibold text-foreground">
+          {project.name}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          {project.hasClosedSprint ? `${project.openTasks} open tasks` : "No sprint yet"}
+        </p>
+      </div>
+      <span className={cn("shrink-0 text-xs font-semibold tabular-nums", idleDaysColor(project.daysIdle))}>
+        {idleDaysLabel(project.daysIdle)}
+      </span>
+    </Link>
+  );
+}
+
 /* ── project row with bar ── */
 
 function ProjectRow({ project }: { project: ProjectSummary }) {
@@ -300,12 +341,14 @@ export function DashboardClient({
   stageBreakdown,
   projects,
   activeSprints,
+  idleProjects,
   upcomingDeadlines,
   nowIso,
 }: Props) {
   const nowMs = new Date(nowIso).getTime();
   const [greeting, setGreeting] = useState("Hello");
   const [showAllSprints, setShowAllSprints] = useState(false);
+  const [showAllIdle, setShowAllIdle] = useState(false);
   const storeInboxUnread = useUnreadStore((s) => s.inboxUnread);
   const inboxUnreadHydrated = useUnreadStore((s) => s.inboxUnreadHydrated);
   const liveUnreadCount = inboxUnreadHydrated ? storeInboxUnread : unreadCount;
@@ -316,6 +359,7 @@ export function DashboardClient({
   const inDev = stageBreakdown["IN_DEVELOPMENT"] ?? 0;
   const inReview = stageBreakdown["INTERNAL_REVIEW"] ?? 0;
   const visibleSprints = showAllSprints ? activeSprints : activeSprints.slice(0, 6);
+  const visibleIdleProjects = showAllIdle ? idleProjects : idleProjects.slice(0, 6);
 
   return (
     // No page padding here: this is the top half of the dashboard and the page
@@ -388,6 +432,41 @@ export function DashboardClient({
             </div>
           ) : (
             <p className="py-6 text-center text-xs text-muted-foreground">No active sprints</p>
+          )}
+          {idleProjects.length > 0 && (
+            <div className="mt-l border-t border-border/50 pt-l">
+              <div className="mb-m flex items-center justify-between gap-s">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  No Active Sprint
+                </h3>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {idleProjects.length} {idleProjects.length === 1 ? "project" : "projects"}
+                </span>
+              </div>
+              <div className="grid gap-m sm:grid-cols-2">
+                {visibleIdleProjects.map((p) => (
+                  <IdleProjectMiniCard key={p.id} project={p} />
+                ))}
+                {idleProjects.length > 6 && (
+                  <div className="col-span-full flex items-center justify-between pt-xs">
+                    <span className="text-xs text-muted-foreground">
+                      {showAllIdle
+                        ? `Showing all ${idleProjects.length} idle projects`
+                        : `+${idleProjects.length - 6} more projects`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllIdle((v) => !v)}
+                      className="app-touch-target inline-flex items-center rounded-md px-s py-xs text-primary transition-colors hover:bg-accent"
+                    >
+                      <span className="text-xs font-medium">
+                        {showAllIdle ? "Show less" : `Show all ${idleProjects.length}`}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
           )}
         </Card>
       </div>

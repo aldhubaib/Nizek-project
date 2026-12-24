@@ -10,7 +10,6 @@ import { ChatRow } from "@/features/inbox/ChatRow";
 import { ChatPeek } from "@/features/inbox/ChatPeek";
 import { FilterChips, type ChipDef, type InboxFilter } from "@/features/inbox/FilterChips";
 import { NewDmSheet } from "@/features/inbox/NewDmSheet";
-import { NewGroupSheet } from "@/features/inbox/NewGroupSheet";
 import { SearchField } from "@/components/SearchField";
 import { EmptyState, LoadingState } from "@/components/EmptyState";
 import { useIsClient, useMe } from "@/features/session/me";
@@ -28,8 +27,6 @@ export default function ChatsScreen() {
   const [swipedId, setSwipedId] = useState<string | null>(null);
   const [peek, setPeek] = useState<InboxThread | null>(null);
   const [newDmOpen, setNewDmOpen] = useState(false);
-  const [newGroupOpen, setNewGroupOpen] = useState(false);
-  const isSystemAdmin = me.user.systemRole === "ADMIN";
 
   const chips = useMemo<ChipDef[]>(() => {
     const list: ChipDef[] = [{ id: "all", label: "All" }];
@@ -50,15 +47,17 @@ export default function ChatsScreen() {
     return list;
   }, [threads, isClient]);
 
+  const activeFilter: InboxFilter = chips.some((c) => c.id === filter) ? filter : "all";
+
   const visible = useMemo(() => {
     return threads.filter((t) => {
-      if (filter === "projects" && t.kind !== "project") return false;
-      if (filter === "groups" && t.kind !== "group") return false;
-      if (filter === "direct" && !isDirectMessage(t)) return false;
-      if (filter === "clients" && t.kind !== "client") return false;
+      if (activeFilter === "projects" && t.kind !== "project") return false;
+      if (activeFilter === "groups" && t.kind !== "group") return false;
+      if (activeFilter === "direct" && !isDirectMessage(t)) return false;
+      if (activeFilter === "clients" && t.kind !== "client") return false;
       return true;
     });
-  }, [threads, filter]);
+  }, [threads, activeFilter]);
 
   const open = useCallback(
     (thread: InboxThread) => {
@@ -126,10 +125,10 @@ export default function ChatsScreen() {
             <SearchField value="" onChangeText={() => {}} placeholder="Search" />
           </View>
         </Pressable>
-        <FilterChips chips={chips} value={filter} onChange={setFilter} />
+        <FilterChips chips={chips} value={activeFilter} onChange={setFilter} />
       </View>
     ),
-    [router, chips, filter, isClient],
+    [router, chips, activeFilter, isClient],
   );
 
   const blocked = isLoading || (error != null && threads.length === 0);
@@ -179,14 +178,7 @@ export default function ChatsScreen() {
       />
       {peek ? <ChatPeek thread={peek} memberId={me.user.id} onClose={() => setPeek(null)} /> : null}
       {!isClient ? (
-        <NewDmSheet
-          visible={newDmOpen}
-          onClose={() => setNewDmOpen(false)}
-          onCreateGroup={isSystemAdmin ? () => setNewGroupOpen(true) : undefined}
-        />
-      ) : null}
-      {isSystemAdmin ? (
-        <NewGroupSheet visible={newGroupOpen} onClose={() => setNewGroupOpen(false)} />
+        <NewDmSheet visible={newDmOpen} onClose={() => setNewDmOpen(false)} />
       ) : null}
     </View>
   );

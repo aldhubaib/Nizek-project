@@ -186,14 +186,6 @@ export const api = {
   people: () => request<{ people: Person[] }>("/api/mobile/people"),
   openDm: (memberId: string) =>
     request<{ threadId: string }>("/api/mobile/dm", { method: "POST", body: { memberId } }),
-  createGroup: (body: { title: string; memberIds: string[]; avatarUrl?: string | null }) =>
-    request<{
-      threadId: string;
-      conversationId: string;
-      title: string;
-      avatarUrl: string | null;
-      memberIds: string[];
-    }>("/api/mobile/groups", { method: "POST", body }),
   groupDetails: (conversationId: string) =>
     request<GroupChatDetails>(`/api/mobile/groups/${enc(conversationId)}`),
   updateGroup: (conversationId: string, body: { title?: string; avatarUrl?: string | null }) =>
